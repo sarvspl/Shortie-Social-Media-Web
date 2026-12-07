@@ -169,14 +169,13 @@ exports.loginOrSignUp = async (req, res) => {
       const inputNum = req.body.mobileNumber.toString().trim();
       const numDigits = inputNum.replace(/[^0-9]/g, "");
       const tenDigits = numDigits.length >= 10 ? numDigits.slice(-10) : numDigits;
-      userQuery = await User.findOne({
-        $or: [
-          { mobileNumber: inputNum },
-          { mobileNumber: `+${numDigits}` },
-          { mobileNumber: numDigits },
-          { mobileNumber: { $regex: `${tenDigits}$` } },
-        ],
-      });
+      const orConditions = [
+        { mobileNumber: inputNum },
+        ...(numDigits ? [{ mobileNumber: `+${numDigits}` }, { mobileNumber: numDigits }] : []),
+        ...(tenDigits.length >= 7 ? [{ mobileNumber: { $regex: `${tenDigits}\\s*$` } }] : []),
+        ...(identity && identity.toString().startsWith("PHONE_") ? [{ identity: identity.toString().trim() }] : []),
+      ];
+      userQuery = await User.findOne({ $or: orConditions });
     } else if (loginType === 2) {
       if (!req.body.email) {
         return res.status(200).json({ status: false, message: "email must be required." });
@@ -1228,7 +1227,16 @@ exports.signInOrRegister = async (req, res) => {
         return res.status(200).json({ status: false, message: "mobileNumber must be required." });
       }
 
-      userQuery = await User.findOne({ mobileNumber: req.body.mobileNumber?.trim() });
+      const inputNum2 = req.body.mobileNumber.toString().trim();
+      const numDigits2 = inputNum2.replace(/[^0-9]/g, "");
+      const tenDigits2 = numDigits2.length >= 10 ? numDigits2.slice(-10) : numDigits2;
+      userQuery = await User.findOne({
+        $or: [
+          { mobileNumber: inputNum2 },
+          ...(numDigits2 ? [{ mobileNumber: `+${numDigits2}` }, { mobileNumber: numDigits2 }] : []),
+          ...(tenDigits2.length >= 7 ? [{ mobileNumber: { $regex: `${tenDigits2}\\s*$` } }] : []),
+        ],
+      });
     } else if (loginType === 2) {
       if (!req.body.email) {
         return res.status(200).json({ status: false, message: "email must be required." });
