@@ -385,9 +385,20 @@ exports.getliveUserList = async (req, res) => {
           {
             $lookup: {
               from: "liveviews",
-              localField: "liveUser.liveHistoryId",
-              foreignField: "liveHistoryId",
-              pipeline: [{ $project: { _id: 1 } }],
+              let: { hid: "$liveUser.liveHistoryId", hostId: "$_id" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        { $eq: ["$liveHistoryId", "$$hid"] },
+                        { $ne: ["$userId", "$$hostId"] },
+                      ],
+                    },
+                  },
+                },
+                { $project: { _id: 1, userId: 1 } },
+              ],
               as: "activeLiveViews",
             },
           },
@@ -446,10 +457,16 @@ exports.getliveUserList = async (req, res) => {
                 $cond: [
                   { $eq: ["$isLive", true] },
                   {
-                    $max: [
-                      { $ifNull: ["$liveUser.view", 0] },
-                      { $size: "$activeLiveViews" },
-                      { $ifNull: ["$oppLiveUser.view", 0] },
+                    $cond: [
+                      { $eq: ["$liveUser.isPkMode", true] },
+                      {
+                        $max: [
+                          { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
+                          { $ifNull: ["$liveUser.view", 0] },
+                          { $ifNull: ["$oppLiveUser.view", 0] },
+                        ],
+                      },
+                      { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
                     ],
                   },
                   0,
@@ -574,9 +591,20 @@ exports.getliveUserList = async (req, res) => {
         {
           $lookup: {
             from: "liveviews",
-            localField: "liveUser.liveHistoryId",
-            foreignField: "liveHistoryId",
-            pipeline: [{ $project: { _id: 1 } }],
+            let: { hid: "$liveUser.liveHistoryId", hostId: "$_id" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $and: [
+                      { $eq: ["$liveHistoryId", "$$hid"] },
+                      { $ne: ["$userId", "$$hostId"] },
+                    ],
+                  },
+                },
+              },
+              { $project: { _id: 1, userId: 1 } },
+            ],
             as: "activeLiveViews",
           },
         },
@@ -635,12 +663,16 @@ exports.getliveUserList = async (req, res) => {
               $cond: [
                 { $eq: ["$isLive", true] },
                 {
-                  $max: [
-                    { $ifNull: ["$liveUser.view", 0] },
-                    { $ifNull: ["$liveHistory.totalUser", 0] },
-                    { $size: "$activeLiveViews" },
-                    { $ifNull: ["$oppLiveUser.view", 0] },
-                    { $ifNull: ["$oppLiveHistory.totalUser", 0] },
+                  $cond: [
+                    { $eq: ["$liveUser.isPkMode", true] },
+                    {
+                      $max: [
+                        { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
+                        { $ifNull: ["$liveUser.view", 0] },
+                        { $ifNull: ["$oppLiveUser.view", 0] },
+                      ],
+                    },
+                    { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
                   ],
                 },
                 0,

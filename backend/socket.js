@@ -275,75 +275,100 @@ io.on("connection", async (socket) => {
       const roomStr = parsedData.liveHistoryId.toString();
       socket.join(roomStr);
       try {
-        // Ensure viewer presence join also creates a LiveView row & persists view count
+        // Ensure viewer presence join creates/updates a single LiveView row & persists active view count
         if (!parsedData.isHost && parsedData.userId && (parsedData.action === "join" || parsedData.action === "present")) {
           const viewerIdStr = parsedData.userId.toString();
           if (mongoose.Types.ObjectId.isValid(viewerIdStr) && mongoose.Types.ObjectId.isValid(roomStr)) {
-            const [liveUserDoc, liveHistDoc, existingView] = await Promise.all([
+            const [liveUserDoc, liveHistDoc] = await Promise.all([
               LiveUser.findOne({ liveHistoryId: roomStr }).select("_id userId isPkMode pkConfig view").lean(),
               LiveHistory.findById(roomStr).select("userId totalUser").lean(),
-              LiveView.findOne({ userId: viewerIdStr, liveHistoryId: roomStr }).lean(),
             ]);
             const hostUidStr = (liveUserDoc?.userId || liveHistDoc?.userId || "").toString();
-            if (hostUidStr !== viewerIdStr && !existingView) {
+            if (hostUidStr !== viewerIdStr) {
               const userDoc = await User.findById(viewerIdStr).select("name userName image").lean();
               if (userDoc) {
-                await LiveView.create({
-                  userId: viewerIdStr,
-                  liveHistoryId: roomStr,
-                  name: userDoc.name || userDoc.userName || parsedData.name || "Viewer",
-                  userName: userDoc.userName || parsedData.userName || "",
-                  image: userDoc.image || parsedData.image || "",
-                }).catch(() => null);
+                await LiveView.findOneAndUpdate(
+                  { userId: viewerIdStr, liveHistoryId: roomStr },
+                  {
+                    $set: {
+                      userId: viewerIdStr,
+                      liveHistoryId: roomStr,
+                      name: userDoc.name || userDoc.userName || parsedData.name || "Viewer",
+                      userName: userDoc.userName || parsedData.userName || "",
+                      image: userDoc.image || parsedData.image || "",
+                    },
+                  },
+                  { upsert: true, new: true }
+                ).catch(() => null);
               }
             }
-            const viewCountNow = await LiveView.countDocuments({ liveHistoryId: roomStr });
-            const persistedNow = Math.max(viewCountNow, liveHistDoc?.totalUser || 0, liveUserDoc?.view || 0);
-            if (persistedNow > 0) {
-              await Promise.all([
-                LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: persistedNow } }).catch(() => null),
-                LiveUser.updateOne({ liveHistoryId: roomStr }, { $max: { view: persistedNow } }).catch(() => null),
-              ]);
-              io.emit("liveUserViewUpdate", {
-                liveHistoryId: roomStr,
-                userId: hostUidStr,
-                host2Id: liveUserDoc?.pkConfig?.host2Id?.toString() || "",
-                view: persistedNow,
-              });
-            }
-          }
-        }
-
-        // Host viewer count sync (works for both solo live and PK mode)
-        if (parsedData.isHost && (parsedData.action === "pk_sync" || parsedData.action === "host_sync")) {
-          const joinedLen = Array.isArray(parsedData.joinedIds) ? parsedData.joinedIds.length : 0;
-          const cumCount = Number(parsedData.cumulativeViewers || 0) || 0;
-          const hostSyncedCount = Math.max(joinedLen, cumCount);
-          if (hostSyncedCount > 0 && mongoose.Types.ObjectId.isValid(roomStr)) {
-            const liveUserDoc = await LiveUser.findOne({ liveHistoryId: roomStr }).select("userId isPkMode pkConfig view").lean();
+            const rawViewsNow = await LiveView.find({ liveHistoryId: roomStr }).lean();
+            const uniqueViewMapNow = new Map();
+            rawViewsNow.forEach((v) => {
+              const uid = (v?.userId || "").toString();
+              if (uid && uid !== hostUidStr && !uniqueViewMapNow.has(uid)) {
+                uniqueViewMapNow.set(uid, v);
+              }
+            });
+            const viewCountNow = uniqueViewMapNow.size;
             await Promise.all([
-              LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: hostSyncedCount } }).catch(() => null),
-              LiveUser.updateOne({ liveHistoryId: roomStr }, { $max: { view: hostSyncedCount } }).catch(() => null),
+              LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: viewCountNow } }).catch(() => null),
+              LiveUser.updateOne({ liveHistoryId: roomStr }, { $set: { view: viewCountNow } }).catch(() => null),
             ]);
-            if (liveUserDoc?.isPkMode && liveUserDoc?.pkConfig?.host2LiveId) {
-              const oppRoomId = liveUserDoc.pkConfig.host2LiveId.toString();
-              if (oppRoomId && mongoose.Types.ObjectId.isValid(oppRoomId)) {
-                await Promise.all([
-                  LiveHistory.updateOne({ _id: oppRoomId }, { $max: { totalUser: hostSyncedCount } }).catch(() => null),
-                  LiveUser.updateOne({ liveHistoryId: oppRoomId }, { $max: { view: hostSyncedCount } }).catch(() => null),
-                ]);
-              }
-            }
             io.emit("liveUserViewUpdate", {
               liveHistoryId: roomStr,
-              userId: (liveUserDoc?.userId || parsedData.userId || "").toString(),
+              userId: hostUidStr,
               host2Id: liveUserDoc?.pkConfig?.host2Id?.toString() || "",
-              view: hostSyncedCount,
+              view: viewCountNow,
             });
           }
         }
 
-        const viewers = await LiveView.find({ liveHistoryId: roomStr }).lean();
+        // Sync active viewer count from DB (never inflate LiveUser.view with cumulative/historical max)
+        if (parsedData.isHost && (parsedData.action === "pk_sync" || parsedData.action === "host_sync")) {
+          if (mongoose.Types.ObjectId.isValid(roomStr)) {
+            const [liveUserDoc, rawViews] = await Promise.all([
+              LiveUser.findOne({ liveHistoryId: roomStr }).select("userId isPkMode pkConfig view").lean(),
+              LiveView.find({ liveHistoryId: roomStr }).lean(),
+            ]);
+            const hostUidStr = (liveUserDoc?.userId || "").toString();
+            const uniqueSet = new Set();
+            rawViews.forEach((v) => {
+              const uid = (v?.userId || "").toString();
+              if (uid && uid !== hostUidStr) uniqueSet.add(uid);
+            });
+            if (liveUserDoc?.isPkMode && liveUserDoc?.pkConfig?.host2LiveId) {
+              const oppRoomId = liveUserDoc.pkConfig.host2LiveId.toString();
+              const oppHostId = (liveUserDoc.pkConfig.host2Id || "").toString();
+              if (oppRoomId && mongoose.Types.ObjectId.isValid(oppRoomId)) {
+                const oppViews = await LiveView.find({ liveHistoryId: oppRoomId }).lean().catch(() => []);
+                oppViews.forEach((v) => {
+                  const uid = (v?.userId || "").toString();
+                  if (uid && uid !== hostUidStr && uid !== oppHostId) uniqueSet.add(uid);
+                });
+              }
+            }
+            const activeCount = uniqueSet.size;
+            await Promise.all([
+              LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: activeCount } }).catch(() => null),
+              LiveUser.updateOne({ liveHistoryId: roomStr }, { $set: { view: activeCount } }).catch(() => null),
+            ]);
+            io.emit("liveUserViewUpdate", {
+              liveHistoryId: roomStr,
+              userId: (liveUserDoc?.userId || parsedData.userId || "").toString(),
+              host2Id: liveUserDoc?.pkConfig?.host2Id?.toString() || "",
+              view: activeCount,
+            });
+          }
+        }
+
+        const rawListViewers = await LiveView.find({ liveHistoryId: roomStr }).lean();
+        const dedupMap = new Map();
+        rawListViewers.forEach((v) => {
+          const uid = (v?.userId || v?._id || "").toString();
+          if (uid && !dedupMap.has(uid)) dedupMap.set(uid, v);
+        });
+        const viewers = Array.from(dedupMap.values());
         socket.emit("listLiveViewers", viewers);
         socket.emit("addView", viewers.length);
       } catch (_) {}
@@ -469,20 +494,32 @@ io.on("connection", async (socket) => {
 
       socket.emit("getLiveHostInfo", liveUserInfo);
 
-      // Immediately join the live room and provide live viewers list and view count to connecting socket
+      // Immediately join the live room and provide live viewers list and active view count to connecting socket
       if (liveUserInfo.liveHistoryId) {
         socket.join(liveUserInfo.liveHistoryId.toString());
-        const viewers = await LiveView.find({ liveHistoryId: liveUserInfo.liveHistoryId }).lean();
+        const hostUid = (liveUserInfo.userId || "").toString();
+        const rawViewers = await LiveView.find({ liveHistoryId: liveUserInfo.liveHistoryId }).lean();
+        const viewerMap = new Map();
+        rawViewers.forEach((v) => {
+          const uid = (v?.userId || "").toString();
+          if (uid && uid !== hostUid && !viewerMap.has(uid)) viewerMap.set(uid, v);
+        });
+        const viewers = Array.from(viewerMap.values());
         let totalCount = viewers.length;
         if (liveUserInfo.isPkMode && liveUserInfo.host2LiveId) {
           try {
+            const oppHostUid = (liveUserInfo.host2Id || "").toString();
             const oppViewers = await LiveView.find({ liveHistoryId: liveUserInfo.host2LiveId }).lean();
-            totalCount += oppViewers.length;
+            const mergedIds = new Set(viewerMap.keys());
+            oppViewers.forEach((v) => {
+              const uid = (v?.userId || "").toString();
+              if (uid && uid !== hostUid && uid !== oppHostUid) mergedIds.add(uid);
+            });
+            totalCount = mergedIds.size;
           } catch (_) {}
         }
         socket.emit("listLiveViewers", viewers);
-        const currentCount = Math.max(1, totalCount > 0 ? totalCount : (liveUserInfo.view || 1));
-        socket.emit("addView", currentCount);
+        socket.emit("addView", totalCount);
       }
     } catch (err) {
       console.error("Error in getLiveHostInfo:", err);
@@ -544,23 +581,32 @@ io.on("connection", async (socket) => {
       const hostUserIdStr = (liveUser?.userId || liveHistoryDoc?.userId || "").toString();
       const isHostViewingSelf = hostUserIdStr && dataOfaddView.userId && hostUserIdStr === dataOfaddView.userId.toString();
 
-      if (user && !isHostViewingSelf) {
-        if (!existLiveView) {
-          console.log("new liveView in addView ");
-
-          const liveView = new LiveView();
-          liveView.userId = dataOfaddView.userId;
-          liveView.liveHistoryId = dataOfaddView.liveHistoryId;
-          liveView.name = user.name || user.userName || "Viewer";
-          liveView.userName = user.userName || "";
-          liveView.image = user.image || "";
-          await liveView.save();
-        }
+      if (user && !isHostViewingSelf && dataOfaddView.userId) {
+        await LiveView.findOneAndUpdate(
+          { userId: dataOfaddView.userId, liveHistoryId: dataOfaddView.liveHistoryId },
+          {
+            $set: {
+              userId: dataOfaddView.userId,
+              liveHistoryId: dataOfaddView.liveHistoryId,
+              name: user.name || user.userName || "Viewer",
+              userName: user.userName || "",
+              image: user.image || "",
+            },
+          },
+          { upsert: true, new: true }
+        ).catch(() => null);
       }
 
-      const view = await LiveView.find({ liveHistoryId: dataOfaddView.liveHistoryId }).lean();
-      let combinedViewers = view;
-      let totalViewerCount = view.length;
+      const rawView = await LiveView.find({ liveHistoryId: dataOfaddView.liveHistoryId }).lean();
+      const uniqueViewMap = new Map();
+      rawView.forEach((v) => {
+        const uid = (v?.userId || v?._id || "").toString();
+        if (uid && uid !== hostUserIdStr && !uniqueViewMap.has(uid)) {
+          uniqueViewMap.set(uid, v);
+        }
+      });
+      let combinedViewers = Array.from(uniqueViewMap.values());
+      let totalViewerCount = combinedViewers.length;
       let oppView = [];
       let oppRoom = null;
 
@@ -569,6 +615,9 @@ io.on("connection", async (socket) => {
         oppRoom = pkLiveUser.pkConfig.host1LiveId?.toString() === liveHistoryIdStr
           ? pkLiveUser.pkConfig.host2LiveId?.toString()
           : pkLiveUser.pkConfig.host1LiveId?.toString();
+        const oppHostIdStr = (pkLiveUser.pkConfig.host1Id?.toString() === hostUserIdStr
+          ? pkLiveUser.pkConfig.host2Id
+          : pkLiveUser.pkConfig.host1Id)?.toString() || "";
         if (oppRoom) {
           try {
             const [oppViewRes, oppHistDoc] = await Promise.all([
@@ -577,10 +626,10 @@ io.on("connection", async (socket) => {
             ]);
             oppView = oppViewRes;
             oppHistoryTotal = oppHistDoc?.totalUser || 0;
-            const mergedMap = new Map();
-            [...view, ...oppView].forEach((v) => {
+            const mergedMap = new Map(uniqueViewMap);
+            oppView.forEach((v) => {
               const uid = (v?.userId || v?._id || "").toString();
-              if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+              if (uid && uid !== hostUserIdStr && uid !== oppHostIdStr && !mergedMap.has(uid)) mergedMap.set(uid, v);
             });
             combinedViewers = Array.from(mergedMap.values());
             totalViewerCount = combinedViewers.length;
@@ -689,8 +738,13 @@ io.on("connection", async (socket) => {
       const roomSockets = await io.in(liveHistoryIdStr).fetchSockets();
       console.log("liveHistoryId sockets in lessView:  ", roomSockets?.length);
 
-      if (existLiveView) {
-        console.log("existLiveView deleted in lessView for that liveHistoryId");
+      if (dataOflessView.userId) {
+        await LiveView.deleteMany({
+          userId: dataOflessView.userId,
+          liveHistoryId: dataOflessView.liveHistoryId,
+        });
+        console.log("LiveView rows deleted in lessView for user & liveHistoryId");
+      } else if (existLiveView) {
         await existLiveView.deleteOne();
       }
 
@@ -709,21 +763,30 @@ io.on("connection", async (socket) => {
         }
       }
 
-      const liveView = await LiveView.find({ liveHistoryId: dataOflessView.liveHistoryId }).lean();
-      let combinedViewers = liveView;
-      let totalCount = liveView.length;
+      const hostUidInLess = (liveUser?.userId || liveHistoryDoc?.userId || "").toString();
+      const rawLiveView = await LiveView.find({ liveHistoryId: dataOflessView.liveHistoryId }).lean();
+      const lessUniqueMap = new Map();
+      rawLiveView.forEach((v) => {
+        const uid = (v?.userId || v?._id || "").toString();
+        if (uid && uid !== hostUidInLess && !lessUniqueMap.has(uid)) lessUniqueMap.set(uid, v);
+      });
+      let combinedViewers = Array.from(lessUniqueMap.values());
+      let totalCount = combinedViewers.length;
       let oppRoom = null;
 
       if (liveUser?.isPkMode && liveUser?.pkConfig) {
         oppRoom = liveUser.pkConfig.host1LiveId?.toString() === liveHistoryIdStr
           ? liveUser.pkConfig.host2LiveId?.toString()
           : liveUser.pkConfig.host1LiveId?.toString();
+        const oppHostUidInLess = (liveUser.pkConfig.host1Id?.toString() === hostUidInLess
+          ? liveUser.pkConfig.host2Id
+          : liveUser.pkConfig.host1Id)?.toString() || "";
         if (oppRoom) {
           const oppView = await LiveView.find({ liveHistoryId: oppRoom }).lean();
-          const mergedMap = new Map();
-          [...liveView, ...oppView].forEach((v) => {
+          const mergedMap = new Map(lessUniqueMap);
+          oppView.forEach((v) => {
             const uid = (v?.userId || v?._id || "").toString();
-            if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+            if (uid && uid !== hostUidInLess && uid !== oppHostUidInLess && !mergedMap.has(uid)) mergedMap.set(uid, v);
           });
           combinedViewers = Array.from(mergedMap.values());
           totalCount = combinedViewers.length;
@@ -772,9 +835,9 @@ io.on("connection", async (socket) => {
       if (!liveHistoryId) return;
       const roomStr = liveHistoryId.toString();
       socket.join(roomStr);
-      const [initialViewers, liveHistoryDoc, pkLiveUser] = await Promise.all([
+      const [initialViewers, hostLiveDoc, pkLiveUser] = await Promise.all([
         LiveView.find({ liveHistoryId: roomStr }).lean(),
-        LiveHistory.findById(roomStr).select("totalUser").lean().catch(() => null),
+        LiveUser.findOne({ liveHistoryId: roomStr }).select("userId").lean().catch(() => null),
         LiveUser.findOne({
           isPkMode: true,
           $or: [
@@ -782,28 +845,34 @@ io.on("connection", async (socket) => {
             { "pkConfig.host1LiveId": roomStr },
             { "pkConfig.host2LiveId": roomStr },
           ],
-        }).select("pkConfig").lean(),
+        }).select("userId pkConfig").lean(),
       ]);
-      let viewers = initialViewers;
-      let totalCount = Math.max(viewers.length, liveHistoryDoc?.totalUser || 0);
+      const hostUid = (hostLiveDoc?.userId || pkLiveUser?.userId || "").toString();
+      const vMap = new Map();
+      initialViewers.forEach((v) => {
+        const uid = (v?.userId || v?._id || "").toString();
+        if (uid && uid !== hostUid && !vMap.has(uid)) vMap.set(uid, v);
+      });
+      let viewers = Array.from(vMap.values());
+      let totalCount = viewers.length;
 
       if (pkLiveUser && pkLiveUser.pkConfig) {
         const oppId = pkLiveUser.pkConfig.host1LiveId?.toString() === roomStr
           ? pkLiveUser.pkConfig.host2LiveId?.toString()
           : pkLiveUser.pkConfig.host1LiveId?.toString();
+        const oppHostUid = (pkLiveUser.pkConfig.host1Id?.toString() === hostUid
+          ? pkLiveUser.pkConfig.host2Id
+          : pkLiveUser.pkConfig.host1Id)?.toString() || "";
         if (oppId) {
           try {
-            const [oppViewers, oppHistory] = await Promise.all([
-              LiveView.find({ liveHistoryId: oppId }).lean(),
-              LiveHistory.findById(oppId).select("totalUser").lean().catch(() => null),
-            ]);
-            const mergedMap = new Map();
-            [...viewers, ...oppViewers].forEach((v) => {
+            const oppViewers = await LiveView.find({ liveHistoryId: oppId }).lean();
+            const mergedMap = new Map(vMap);
+            oppViewers.forEach((v) => {
               const uid = (v?.userId || v?._id || "").toString();
-              if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+              if (uid && uid !== hostUid && uid !== oppHostUid && !mergedMap.has(uid)) mergedMap.set(uid, v);
             });
             viewers = Array.from(mergedMap.values());
-            totalCount = Math.max(viewers.length, liveHistoryDoc?.totalUser || 0, oppHistory?.totalUser || 0);
+            totalCount = viewers.length;
           } catch (_) {}
         }
       }
@@ -2295,36 +2364,48 @@ io.on("connection", async (socket) => {
         if (user) {
           // Check if the user was a viewer in a live room
           try {
-            const viewerEntry = await LiveView.findOne({ userId }).lean();
+            const viewerEntries = await LiveView.find({ userId }).lean();
 
-            if (viewerEntry) {
-              const { liveHistoryId } = viewerEntry;
+            if (viewerEntries.length > 0) {
+              await LiveView.deleteMany({ userId });
+              const affectedRoomIds = [...new Set(viewerEntries.map((e) => e.liveHistoryId?.toString()).filter(Boolean))];
 
-              console.log(`[Disconnected user] Removing user ${userId} from LiveView of liveHistoryId ${liveHistoryId}`);
+              for (const liveHistoryId of affectedRoomIds) {
+                console.log(`[Disconnected user] Removing user ${userId} from LiveView of liveHistoryId ${liveHistoryId}`);
 
-              await LiveView.deleteOne({ _id: viewerEntry._id });
+                const [rawRemainingViewers, hostLiveUser, hostHistory] = await Promise.all([
+                  LiveView.find({ liveHistoryId }).lean(),
+                  LiveUser.findOne({ liveHistoryId }).select("userId").lean(),
+                  LiveHistory.findById(liveHistoryId).select("userId totalUser").lean(),
+                ]);
+                const hostIdStr = (hostLiveUser?.userId || hostHistory?.userId || "").toString();
+                const remMap = new Map();
+                rawRemainingViewers.forEach((v) => {
+                  const uid = (v?.userId || v?._id || "").toString();
+                  if (uid && uid !== hostIdStr && !remMap.has(uid)) remMap.set(uid, v);
+                });
+                const remainingViewers = Array.from(remMap.values());
+                const updatedViewCount = remainingViewers.length;
 
-              const [updatedViewCount, hostLiveUser, hostHistory] = await Promise.all([
-                LiveView.countDocuments({ liveHistoryId }),
-                LiveUser.findOne({ liveHistoryId }).select("userId").lean(),
-                LiveHistory.findById(liveHistoryId).select("userId totalUser").lean(),
-              ]);
+                await LiveUser.updateOne({ liveHistoryId }, { $set: { view: updatedViewCount } });
 
-              await LiveUser.updateOne({ liveHistoryId }, { $set: { view: updatedViewCount } });
+                io.in(liveHistoryId.toString()).emit("lessView", updatedViewCount);
+                io.in(liveHistoryId.toString()).emit("listLiveViewers", remainingViewers);
 
-              const remainingViewers = await LiveView.find({ liveHistoryId }).lean();
-              io.in(liveHistoryId.toString()).emit("lessView", updatedViewCount);
-              io.in(liveHistoryId.toString()).emit("listLiveViewers", remainingViewers);
+                if (hostIdStr) {
+                  io.in("globalRoom:" + hostIdStr).emit("lessView", updatedViewCount);
+                  io.in("globalRoom:" + hostIdStr).emit("listLiveViewers", remainingViewers);
+                }
 
-              const hostIdStr = (hostLiveUser?.userId || hostHistory?.userId || "").toString();
-              if (hostIdStr) {
-                io.in("globalRoom:" + hostIdStr).emit("lessView", updatedViewCount);
-                io.in("globalRoom:" + hostIdStr).emit("listLiveViewers", remainingViewers);
+                io.emit("liveUserViewUpdate", {
+                  liveHistoryId: liveHistoryId.toString(),
+                  userId: hostIdStr,
+                  view: updatedViewCount,
+                });
+
+                const socketCount = io.sockets.adapter.rooms.get(liveHistoryId.toString())?.size || 0;
+                console.log(`[Disconnected user] Emitted lessView (${updatedViewCount}) to ${socketCount} sockets`);
               }
-
-              const socketCount = io.sockets.adapter.rooms.get(liveHistoryId.toString())?.size || 0;
-
-              console.log(`[Disconnected user] Emitted lessView (${updatedViewCount}) to ${socketCount} sockets`);
             } else {
               console.log(`[Disconnected user] User ${userId} was not a viewer in any live`);
             }
