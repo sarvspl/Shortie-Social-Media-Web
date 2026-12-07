@@ -448,10 +448,8 @@ exports.getliveUserList = async (req, res) => {
                   {
                     $max: [
                       { $ifNull: ["$liveUser.view", 0] },
-                      { $ifNull: ["$liveHistory.totalUser", 0] },
                       { $size: "$activeLiveViews" },
                       { $ifNull: ["$oppLiveUser.view", 0] },
-                      { $ifNull: ["$oppLiveHistory.totalUser", 0] },
                     ],
                   },
                   0,
