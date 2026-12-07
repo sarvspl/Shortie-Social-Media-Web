@@ -242,7 +242,7 @@ exports.handleMessageRequest = async (req, res) => {
 
       await Promise.all([
         foundChatTopic?.save(),
-        Chat.updateMany({ isRead: false }, { $set: { isRead: true } }),
+        Chat.updateMany({ chatTopicId: foundChatTopic?._id, isRead: false }, { $set: { isRead: true } }),
         ChatRequest.deleteMany({ chatRequestTopicId: chatRequestTopicId }),
         ChatRequestTopic.findOneAndDelete({ _id: chatRequestTopicId }),
       ]);

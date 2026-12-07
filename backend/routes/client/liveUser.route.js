@@ -19,4 +19,10 @@ route.get("/fetchPkInvitations", checkAccessWithSecretKey(), liveUserController.
 //get live summary
 route.get("/fetchLiveAnalytics", checkAccessWithSecretKey(), liveUserController.fetchLiveAnalytics);
 
+//get PK Super League rankings
+route.get("/fetchPkSuperLeague", checkAccessWithSecretKey(), liveUserController.fetchPkSuperLeague);
+
+//get Hour Star Board rankings
+route.get("/fetchHourStarBoard", checkAccessWithSecretKey(), liveUserController.fetchHourStarBoard);
+
 module.exports = route;

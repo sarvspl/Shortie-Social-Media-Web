@@ -23,6 +23,8 @@ exports.createGift = async (req, res, next) => {
 
     gift.coin = req?.body?.coin;
     gift.type = req?.body?.type;
+    if (req?.body?.name !== undefined) gift.name = String(req.body.name).trim();
+    if (req?.body?.category !== undefined) gift.category = String(req.body.category).trim();
     gift.image = req?.body?.image ? req?.body?.image : gift.image;
     gift.svgaImage = req?.body?.type == 3 ? (req?.body?.svgaImage ? req?.body?.svgaImage : "") : "";
     await gift.save();
@@ -72,6 +74,8 @@ exports.updateGift = async (req, res, next) => {
 
     gift.type = req.body.type ? req.body.type : gift.type;
     gift.coin = req?.body?.coin ? req?.body?.coin : gift.coin;
+    if (req?.body?.name !== undefined) gift.name = String(req.body.name).trim();
+    if (req?.body?.category !== undefined) gift.category = String(req.body.category).trim();
 
     if (req?.body?.image) {
       await deleteFromStorage(gift.image);

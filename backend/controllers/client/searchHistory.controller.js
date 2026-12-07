@@ -30,9 +30,12 @@ exports.searchUsers = async (req, res) => {
       })
       : Promise.resolve(false);
 
+    const userObjectId = (userId && mongoose.Types.ObjectId.isValid(userId)) ? new mongoose.Types.ObjectId(userId) : null;
+    const matchBase = userObjectId ? { _id: { $ne: userObjectId }, isBlock: false } : { isBlock: false };
+
     const searchPromise = userSearch
       ? User.aggregate([
-        { $match: { _id: { $ne: userId }, isBlock: false } },
+        { $match: matchBase },
         {
           $match: {
             $or: [{ name: { $regex: userSearch, $options: "i" } }, { userName: { $regex: userSearch, $options: "i" } }],
@@ -83,17 +86,24 @@ exports.searchUsers = async (req, res) => {
             name: 1,
             userName: 1,
             image: 1,
+            uniqueId: 1,
+            country: 1,
+            countryFlagImage: 1,
+            isLive: 1,
+            liveHistoryId: 1,
             isVerified: 1,
             isFake: 1,
             isProfileImageBanned: 1,
             stories: 1, // include stories array
+            totalFollowers: { $ifNull: ["$totalFollowers", 0] },
+            isOnline: { $ifNull: ["$isOnline", false] },
           },
         },
       ])
       : User.aggregate([
-        { $match: { _id: { $ne: userId }, isBlock: false } },
+        { $match: matchBase },
         { $sort: { createdAt: -1 } },
-        { $limit: 20 },
+        { $limit: 100 },
         {
           $lookup: {
             from: "stories",
@@ -108,10 +118,17 @@ exports.searchUsers = async (req, res) => {
             name: 1,
             userName: 1,
             image: 1,
+            uniqueId: 1,
+            country: 1,
+            countryFlagImage: 1,
+            isLive: 1,
+            liveHistoryId: 1,
             isVerified: 1,
             isFake: 1,
             isProfileImageBanned: 1,
             stories: 1,
+            totalFollowers: { $ifNull: ["$totalFollowers", 0] },
+            isOnline: { $ifNull: ["$isOnline", false] },
           },
         },
       ]);

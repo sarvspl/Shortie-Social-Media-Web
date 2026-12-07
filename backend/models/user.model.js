@@ -39,6 +39,15 @@ const userSchema = new mongoose.Schema(
     isFake: { type: Boolean, default: false },
     isVerified: { type: Boolean, default: false },
 
+    // VIP & Agent details
+    isVip: { type: Boolean, default: false },
+    vipTier: { type: String, default: "" },
+    vipExpiry: { type: Date, default: null },
+    agentRole: { type: String, default: "" }, // "", "agent", "diamond_agent"
+    agencyCode: { type: String, default: "" },
+    invitedByAgencyCode: { type: String, default: "" },
+    hostList: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+
     date: { type: String, default: "" },
     lastlogin: { type: String, default: "" },
   },

@@ -30,4 +30,7 @@ route.get("/getProfile", checkPermission(MODULES.USER), checkAccessWithSecretKey
 //add or deduct user coin
 route.patch("/manageUserCoin", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.manageUserCoin);
 
+//update user's uniqueId / ID series
+route.patch("/updateUserUniqueId", checkPermission(MODULES.USER), checkAccessWithSecretKey(), UserController.updateUserUniqueId);
+
 module.exports = route;

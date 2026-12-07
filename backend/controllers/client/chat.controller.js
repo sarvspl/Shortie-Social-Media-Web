@@ -6,6 +6,8 @@ const User = require("../../models/user.model");
 const FollowerFollowing = require("../../models/followerFollowing.model");
 const ChatRequestTopic = require("../../models/chatRequestTopic.model");
 const ChatRequest = require("../../models/chatRequest.model");
+const Story = require("../../models/story.model");
+const Song = require("../../models/song.model");
 
 //private key
 const admin = require("../../util/privateKey");
@@ -98,11 +100,11 @@ exports.createChat = async (req, res) => {
         messageRequest.audio = "";
       } else if (messageType == 2) {
         messageRequest.messageType = 2;
-        messageRequest.message = req?.body?.message || "ðŸ“¸ Image";
+        messageRequest.message = req?.body?.message || "Image";
         messageRequest.image = req?.body?.image ? req?.body?.image : "";
       } else if (messageType == 3) {
         messageRequest.messageType = 3;
-        messageRequest.message = req?.body?.message || "ðŸŽ¤ Audio";
+        messageRequest.message = req?.body?.message || "Audio";
         messageRequest.audio = req?.body?.audio ? req?.body?.audio : "";
       } else {
         if (req?.body?.image) {
@@ -162,8 +164,6 @@ exports.createChat = async (req, res) => {
         };
         global.io.in("globalRoom:" + senderUser._id.toString()).emit("message", { data: JSON.stringify(socketPayload), messageId: chat._id });
         global.io.in("globalRoom:" + receiverUser._id.toString()).emit("message", { data: JSON.stringify(socketPayload), messageId: chat._id });
-        global.io.in("globalRoom:" + senderUser._id.toString()).emit("messageRequest", { data: JSON.stringify(socketPayload), messageId: chat._id });
-        global.io.in("globalRoom:" + receiverUser._id.toString()).emit("messageRequest", { data: JSON.stringify(socketPayload), messageId: chat._id });
       }
 
 
@@ -193,7 +193,7 @@ exports.createChat = async (req, res) => {
           android: {
             priority: "high",
             notification: {
-              channelId: "chat_notifications",
+              channelId: "chat_notifications_v2",
               sound: "default",
               clickAction: "FLUTTER_NOTIFICATION_CLICK",
             },
@@ -280,8 +280,8 @@ exports.createChat = async (req, res) => {
               const payload = {
                 token: senderUser?.fcmToken,
                 notification: {
-                  title: "ðŸš« Chat Image Policy Violation ðŸš«",
-                  body: "Your chat image doesn't meet our community guidelines. Please replace it with an appropriate one to continue uninterrupted. Thank you! ðŸŒŸ",
+                  title: "Chat Image Policy Violation",
+                  body: "Your chat image doesn't meet our community guidelines. Please replace it with an appropriate one to continue uninterrupted. Thank you!",
                 },
                 data: {
                   type: "CHAT_IMAGE_BANNED",
@@ -329,11 +329,11 @@ exports.createChat = async (req, res) => {
         chat.audio = "";
       } else if (messageType == 2) {
         chat.messageType = 2;
-        chat.message = req?.body?.message || "ðŸ“¸ Image";
+        chat.message = req?.body?.message || "Image";
         chat.image = req?.body?.image ? req?.body?.image : "";
       } else if (messageType == 3) {
         chat.messageType = 3;
-        chat.message = req?.body?.message || "ðŸŽ¤ Audio";
+        chat.message = req?.body?.message || "Audio";
         chat.audio = req?.body?.audio ? req?.body?.audio : "";
       } else {
         if (req?.body?.image) {
@@ -371,8 +371,6 @@ exports.createChat = async (req, res) => {
         };
         global.io.in("globalRoom:" + senderUser._id.toString()).emit("message", { data: JSON.stringify(socketPayload), messageId: chat._id });
         global.io.in("globalRoom:" + receiverUser._id.toString()).emit("message", { data: JSON.stringify(socketPayload), messageId: chat._id });
-        global.io.in("globalRoom:" + senderUser._id.toString()).emit("messageRequest", { data: JSON.stringify(socketPayload), messageId: chat._id });
-        global.io.in("globalRoom:" + receiverUser._id.toString()).emit("messageRequest", { data: JSON.stringify(socketPayload), messageId: chat._id });
       }
 
 
@@ -385,11 +383,20 @@ exports.createChat = async (req, res) => {
       if (!receiverUser.isBlock && receiverUser.fcmToken !== null) {
         const adminPromise = await admin;
 
+        let notifBody = "New message";
+        if (messageType == 3 || (chat.message && chat.message.includes("Audio"))) {
+          notifBody = "Audio";
+        } else if (messageType == 2 || (chat.message && chat.message.includes("Image"))) {
+          notifBody = "Image";
+        } else if (chat.message) {
+          notifBody = chat.message.replace(/[\u00F0-\u00FF][\u0080-\u00FF]+/g, '').trim() || chat.message;
+        }
+
         const payload = {
           token: receiverUser.fcmToken,
           notification: {
-            title: `${senderUser.name} sent you a message ðŸ“©`,
-            body: `ðŸ—¨ï¸ ${chat.message}`,
+            title: `${senderUser.name} sent you a message`,
+            body: notifBody,
             image: senderUser?.image,
           },
           data: {
@@ -397,12 +404,12 @@ exports.createChat = async (req, res) => {
             chatTopicId: chatTopic._id ? chatTopic._id.toString() : "",
             senderUserId: senderUser._id ? senderUser._id.toString() : "",
             senderName: senderUser?.name || "",
-            message: chat.message || "",
+            message: notifBody,
           },
           android: {
             priority: "high",
             notification: {
-              channelId: "chat_notifications",
+              channelId: "chat_notifications_v2",
               sound: "default",
               clickAction: "FLUTTER_NOTIFICATION_CLICK",
             },
@@ -489,8 +496,8 @@ exports.createChat = async (req, res) => {
               const payload = {
                 token: senderUser?.fcmToken,
                 notification: {
-                  title: "ðŸš« Chat Image Policy Violation ðŸš«",
-                  body: "Your chat image doesn't meet our community guidelines. Please replace it with an appropriate one to continue uninterrupted. Thank you! ðŸŒŸ",
+                  title: "Chat Image Policy Violation",
+                  body: "Your chat image doesn't meet our community guidelines. Please replace it with an appropriate one to continue uninterrupted. Thank you!",
                 },
                 data: {
                   type: "CHAT_IMAGE_BANNED",
@@ -570,7 +577,14 @@ exports.getOldChat = async (req, res) => {
       chatTopic.isAccepted = true;
     }
 
-    await Promise.all([chatTopic.save(), Chat.updateMany({ $and: [{ chatTopicId: chatTopic._id }, { isRead: false }] }, { $set: { isRead: true } }, { new: true })]);
+    await Promise.all([
+      chatTopic.save(),
+      Chat.updateMany(
+        { chatTopicId: chatTopic._id, isRead: false, senderUserId: { $ne: senderUserId } },
+        { $set: { isRead: true } },
+        { new: true }
+      ),
+    ]);
 
     const chat = await Chat.find({ chatTopicId: chatTopic._id })
       .populate("storyOwnerId", "name userName image isProfileImageBanned")

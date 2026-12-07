@@ -474,7 +474,7 @@ exports.update = async (req, res) => {
 //get user profile who login
 exports.getProfile = async (req, res) => {
   try {
-    if (!req.query.userId) {
+    if (!req.query.userId || !mongoose.Types.ObjectId.isValid(req.query.userId)) {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details!" });
     }
 
@@ -491,7 +491,33 @@ exports.getProfile = async (req, res) => {
       return res.status(200).json({ status: false, message: "you are blocked by the admin." });
     }
 
-    return res.status(200).json({ status: true, message: "The user has retrieved their profile.", user: user });
+    const momentTz = require("moment-timezone");
+    const thisHourStart = momentTz().tz("Asia/Kolkata").startOf("hour").toDate();
+    const thisHourEnd = momentTz().tz("Asia/Kolkata").startOf("hour").add(1, "hour").toDate();
+
+    const [hourStarAgg, totalLikesOfVideoPost, totalLiveHosted] = await Promise.all([
+      History.aggregate([
+        { $match: { type: 1, otherUserId: user._id, createdAt: { $gte: thisHourStart, $lt: thisHourEnd } } },
+        { $group: { _id: null, totalCoins: { $sum: "$coin" } } },
+      ]),
+      LikeHistoryOfPostOrVideo.countDocuments({ uploaderId: user._id }),
+      LiveHistory.countDocuments({ userId: user._id }),
+    ]);
+
+    const hourStars = hourStarAgg?.[0]?.totalCoins || 0;
+    const isVipActive = Boolean(user.isVip && (!user.vipExpiry || new Date(user.vipExpiry) > new Date()));
+    const level = 1 + Math.floor(Math.sqrt((Number(user.receivedCoin || 0) + Number(user.purchasedCoin || 0)) / 500));
+
+    const enrichedUser = {
+      ...user,
+      isVip: isVipActive,
+      level,
+      hourStars,
+      totalLiveHosted,
+      totalLikesOfVideoPost,
+    };
+
+    return res.status(200).json({ status: true, message: "The user has retrieved their profile.", user: enrichedUser });
   } catch (error) {
     console.log(error);
     return res.status(500).json({
@@ -512,7 +538,7 @@ exports.getUserProfile = async (req, res, next) => {
     const userId = new mongoose.Types.ObjectId(userIdStr);
     const toUserId = new mongoose.Types.ObjectId(toUserIdStr);
 
-    const [user, followStatusAgg, totalLikesOfVideoPost, stories] = await Promise.all([
+    const [user, followStatusAgg, totalLikesOfVideoPost, stories, hourStarAgg, totalLiveHosted] = await Promise.all([
       User.findById(userId).lean(),
       FollowerFollowing.aggregate([
         {
@@ -566,6 +592,16 @@ exports.getUserProfile = async (req, res, next) => {
           },
         },
       ]),
+      (() => {
+        const momentTz = require("moment-timezone");
+        const thisHourStart = momentTz().tz("Asia/Kolkata").startOf("hour").toDate();
+        const thisHourEnd = momentTz().tz("Asia/Kolkata").startOf("hour").add(1, "hour").toDate();
+        return History.aggregate([
+          { $match: { type: 1, otherUserId: userId, createdAt: { $gte: thisHourStart, $lt: thisHourEnd } } },
+          { $group: { _id: null, totalCoins: { $sum: "$coin" } } },
+        ]);
+      })(),
+      LiveHistory.countDocuments({ userId }),
     ]);
 
     if (!user) {
@@ -580,6 +616,9 @@ exports.getUserProfile = async (req, res, next) => {
     const isFollow = (followData.isFollow || []).length > 0;
     const totalFollowers = followData.totalFollowers?.[0]?.count || 0;
     const totalFollowing = followData.totalFollowing?.[0]?.count || 0;
+    const hourStars = hourStarAgg?.[0]?.totalCoins || 0;
+    const isVipActive = Boolean(user.isVip && (!user.vipExpiry || new Date(user.vipExpiry) > new Date()));
+    const level = 1 + Math.floor(Math.sqrt((Number(user.receivedCoin || 0) + Number(user.purchasedCoin || 0)) / 500));
 
     const userProfileData = {
       user: {
@@ -594,6 +633,20 @@ exports.getUserProfile = async (req, res, next) => {
         isFollow,
         isFake: user?.isFake,
         isProfileImageBanned: user?.isProfileImageBanned,
+        uniqueId: user?.uniqueId || "",
+        createdAt: user?.createdAt || null,
+        coin: user?.coin || 0,
+        receivedCoin: user?.receivedCoin || 0,
+        receivedGift: user?.receivedGift || 0,
+        isLive: user?.isLive || false,
+        isVip: isVipActive,
+        vipTier: user?.vipTier || "",
+        vipExpiry: user?.vipExpiry || null,
+        level,
+        hourStars,
+        totalLiveHosted: totalLiveHosted || 0,
+        agentRole: user?.agentRole || "",
+        agencyCode: user?.agencyCode || "",
       },
       totalFollowers,
       totalFollowing,
@@ -1481,11 +1534,11 @@ exports.getPopularUsers = async (req, res) => {
     const start = req.query.start ? parseInt(req.query.start) : 1;
     const limit = req.query.limit ? parseInt(req.query.limit) : 20;
 
-    const users = await User.find({ isBlock: false, image: { $exists: true, $ne: "" } })
-      .sort({ receivedCoin: -1, receivedGift: -1, coin: -1 })
+    const users = await User.find({ isBlock: false })
+      .sort({ receivedCoin: -1, receivedGift: -1, coin: -1, createdAt: -1 })
       .skip((start - 1) * limit)
       .limit(limit)
-      .select("_id name userName image isVerified isFake coin receivedCoin receivedGift countryFlagImage isLive");
+      .select("_id name userName image isVerified isFake coin receivedCoin receivedGift country countryFlagImage isLive isOnline totalFollowers");
 
     return res.status(200).json({
       status: true,
@@ -1494,6 +1547,41 @@ exports.getPopularUsers = async (req, res) => {
     });
   } catch (error) {
     console.log("Error in getPopularUsers:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+// Get list of distinct countries from all registered users and streamers
+exports.getUserCountries = async (req, res) => {
+  try {
+    const countries = await User.aggregate([
+      {
+        $match: {
+          isBlock: false,
+          country: { $exists: true, $nin: ["", null] },
+        },
+      },
+      {
+        $group: {
+          _id: "$country",
+          country: { $first: "$country" },
+          countryFlagImage: { $first: "$countryFlagImage" },
+          totalUsers: { $sum: 1 },
+          hasLive: { $max: "$isLive" },
+        },
+      },
+      {
+        $sort: { hasLive: -1, totalUsers: -1, country: 1 },
+      },
+    ]);
+
+    return res.status(200).json({
+      status: true,
+      message: "Countries retrieved successfully.",
+      data: countries,
+    });
+  } catch (error) {
+    console.log("Error in getUserCountries:", error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
   }
 };
@@ -1534,6 +1622,161 @@ exports.resetAllenCoinsAndComments = async (req, res) => {
     });
   } catch (error) {
     console.log("Error in resetAllenCoinsAndComments:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+// Activate VIP membership using user's coins
+exports.activateVip = async (req, res) => {
+  try {
+    const { userId, tier = "VIP", durationDays = 30 } = req.body;
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(200).json({ status: false, message: "Valid userId is required." });
+    }
+
+    const tierConfig = {
+      VIP: { coinCost: 1000, days: 30 },
+      SVIP: { coinCost: 3000, days: 30 },
+      VVIP: { coinCost: 5000, days: 30 },
+    };
+
+    const normalizedTier = String(tier).toUpperCase();
+    const selectedPlan = tierConfig[normalizedTier] || tierConfig.VIP;
+    const days = Number(durationDays) > 0 ? Number(durationDays) : selectedPlan.days;
+
+    // Atomic balance check & deduction
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: userId, coin: { $gte: selectedPlan.coinCost } },
+      {
+        $inc: { coin: -selectedPlan.coinCost },
+        $set: {
+          isVip: true,
+          vipTier: normalizedTier,
+          vipExpiry: new Date(Date.now() + days * 24 * 60 * 60 * 1000),
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (!updatedUser) {
+      const existing = await User.findById(userId).select("coin").lean();
+      if (!existing) {
+        return res.status(200).json({ status: false, message: "User not found." });
+      }
+      return res.status(200).json({
+        status: false,
+        message: `Insufficient coins. ${normalizedTier} requires ${selectedPlan.coinCost} coins (You have ${existing.coin || 0}).`,
+      });
+    }
+
+    await History.create({
+      userId: updatedUser._id,
+      coin: selectedPlan.coinCost,
+      uniqueId: generateHistoryUniqueId(),
+      type: 7,
+      reason: `Activated ${normalizedTier} (${days} days)`,
+      date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: `${normalizedTier} activated successfully for ${days} days!`,
+      data: {
+        isVip: updatedUser.isVip,
+        vipTier: updatedUser.vipTier,
+        vipExpiry: updatedUser.vipExpiry,
+        coin: updatedUser.coin,
+      },
+    });
+  } catch (error) {
+    console.log("Error in activateVip:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+// Agent actions: add_host, apply_agent, invite_agency, diamond_agent
+exports.agentAction = async (req, res) => {
+  try {
+    const { userId, action, targetUniqueId, agencyCode } = req.body;
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(200).json({ status: false, message: "Valid userId is required." });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(200).json({ status: false, message: "User not found." });
+    }
+
+    if (!user.agencyCode) {
+      user.agencyCode = `AG${(user.uniqueId || user._id.toString().slice(-6)).toUpperCase()}`;
+    }
+
+    const act = String(action || "").trim().toLowerCase();
+
+    if (act === "add_host") {
+      const cleanTarget = String(targetUniqueId || "").trim();
+      if (!cleanTarget) {
+        return res.status(200).json({ status: false, message: "Please enter Host Unique ID." });
+      }
+      const hostUser = await User.findOne({ uniqueId: cleanTarget }).select("_id name uniqueId").lean();
+      if (!hostUser) {
+        return res.status(200).json({ status: false, message: `No user found with ID ${cleanTarget}.` });
+      }
+      if (hostUser._id.toString() === user._id.toString()) {
+        return res.status(200).json({ status: false, message: "You cannot add yourself as a host." });
+      }
+      if (!user.hostList.some((id) => id.toString() === hostUser._id.toString())) {
+        user.hostList.push(hostUser._id);
+      }
+      if (!user.agentRole) user.agentRole = "agent";
+      await user.save();
+
+      return res.status(200).json({
+        status: true,
+        message: `Host ${hostUser.name || cleanTarget} added successfully.`,
+        data: { agencyCode: user.agencyCode, agentRole: user.agentRole, hostCount: user.hostList.length },
+      });
+    } else if (act === "invite_agency") {
+      const code = String(agencyCode || "").trim();
+      if (!code) {
+        return res.status(200).json({
+          status: true,
+          message: "Your agency invite code is ready.",
+          data: { agencyCode: user.agencyCode, agentRole: user.agentRole || "agent", hostCount: user.hostList.length },
+        });
+      }
+      user.invitedByAgencyCode = code;
+      await user.save();
+      return res.status(200).json({
+        status: true,
+        message: `Joined agency with code ${code}.`,
+        data: { agencyCode: user.agencyCode, invitedByAgencyCode: code, agentRole: user.agentRole },
+      });
+    } else if (act === "diamond_agent") {
+      user.agentRole = "diamond_agent";
+      await user.save();
+      return res.status(200).json({
+        status: true,
+        message: "Diamond Agent status activated!",
+        data: { agencyCode: user.agencyCode, agentRole: user.agentRole, hostCount: user.hostList.length },
+      });
+    } else {
+      // status / apply_agent
+      if (!user.agentRole) user.agentRole = "agent";
+      await user.save();
+      return res.status(200).json({
+        status: true,
+        message: "Agent profile retrieved.",
+        data: {
+          agencyCode: user.agencyCode,
+          agentRole: user.agentRole,
+          invitedByAgencyCode: user.invitedByAgencyCode || "",
+          hostCount: user.hostList.length,
+        },
+      });
+    }
+  } catch (error) {
+    console.log("Error in agentAction:", error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
   }
 };

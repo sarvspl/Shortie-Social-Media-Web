@@ -16,12 +16,73 @@ const admin = require("../../util/privateKey");
 //generateHistoryUniqueId
 const { generateHistoryUniqueId } = require("../../util/generateHistoryUniqueId");
 
+const resolveGiftMeta = (gift) => {
+  const coin = Number(gift.coin || 0);
+  const rawName = typeof gift.name === "string" ? gift.name.trim() : "";
+  const isCleanAsciiName = rawName.length > 0 && /^[\x20-\x7E]+$/.test(rawName);
+
+  const coinNameMap = {
+    1: "Star Wings",
+    2: "Lucky Stars",
+    3: "Crown Spark",
+    4: "Space UFO",
+    5: "Shooting Star",
+    10: "Rose Bouquet",
+    20: "Love Hearts",
+    50: "Golden Mic",
+    100: "Party Popper",
+    500: "Diamond Ring",
+    750: "Royal Knight",
+    1000: "Fireworks",
+    1500: "Party Toast",
+    2000: "Golden Trophy",
+    2500: "Sports Car",
+    3000: "Treasure Box",
+    4000: "Sky Drone",
+    5000: "Neon Palace",
+    7500: "Private Island",
+    10000: "Royal Yacht",
+  };
+
+  let resolvedName = isCleanAsciiName ? rawName : coinNameMap[coin];
+  if (!resolvedName) {
+    const rawFile = (gift.image || "").split("/").pop().split("?")[0];
+    const base = rawFile.includes(".") ? rawFile.substring(0, rawFile.lastIndexOf(".")) : rawFile;
+    const cleaned = base.replace(/[_-]+/g, " ").trim();
+    if (
+      cleaned &&
+      /^[\x20-\x7E]+$/.test(cleaned) &&
+      !/^photo\s+\d+/i.test(cleaned) &&
+      !/^svga\s+capture/i.test(cleaned) &&
+      !/^\d+$/.test(cleaned)
+    ) {
+      resolvedName = cleaned.replace(/\b\w/g, (c) => c.toUpperCase());
+    } else {
+      resolvedName = coin > 0 ? `Lucky ${coin}` : "Special Gift";
+    }
+  }
+
+  let resolvedCategory = typeof gift.category === "string" ? gift.category.trim() : "";
+  if (!resolvedCategory) {
+    if (coin < 10) resolvedCategory = "Lucky";
+    else if (coin < 500) resolvedCategory = "Popular";
+    else resolvedCategory = "Luxury";
+  }
+
+  return {
+    ...gift,
+    name: resolvedName,
+    category: resolvedCategory,
+  };
+};
+
 //get gifts (when view live of another user OR send to particular user's video)
 exports.getGiftsForUser = async (req, res) => {
   try {
     const gifts = await Gift.find().sort({ coin: 1 }).lean();
+    const enrichedGifts = gifts.map(resolveGiftMeta);
 
-    return res.status(200).json({ status: true, message: "Retrive gifts.", data: gifts });
+    return res.status(200).json({ status: true, message: "Retrive gifts.", data: enrichedGifts });
   } catch (error) {
     console.log(error);
     return res.status(500).json({ status: false, error: error.message || "Internal Server Error" });

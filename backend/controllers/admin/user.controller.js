@@ -620,3 +620,44 @@ exports.manageUserCoin = async (req, res, next) => {
     return res.status(500).json({ status: false, message: "Internal server error.", error: error.message });
   }
 };
+
+// update user's uniqueId / ID series (Admin)
+exports.updateUserUniqueId = async (req, res) => {
+  try {
+    const { userId, uniqueId, prefix } = req.body;
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(200).json({ status: false, message: "Valid userId is required." });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(200).json({ status: false, message: "User not found." });
+    }
+
+    let targetId = String(uniqueId || "").replace(/\D/g, "");
+    if (!targetId) {
+      const { generateUniqueId } = require("../../util/generateUniqueId");
+      targetId = await generateUniqueId(prefix !== undefined ? String(prefix) : null);
+    } else {
+      if (targetId.length < 4 || targetId.length > 12) {
+        return res.status(200).json({ status: false, message: "Unique ID must be 4 to 12 digits." });
+      }
+      const existing = await User.findOne({ uniqueId: targetId, _id: { $ne: user._id } }).select("_id").lean();
+      if (existing) {
+        return res.status(200).json({ status: false, message: "This Unique ID is already assigned to another user." });
+      }
+    }
+
+    user.uniqueId = targetId;
+    await user.save();
+
+    return res.status(200).json({
+      status: true,
+      message: "User Unique ID updated successfully.",
+      data: { _id: user._id, uniqueId: user.uniqueId },
+    });
+  } catch (error) {
+    console.error("updateUserUniqueId error:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};

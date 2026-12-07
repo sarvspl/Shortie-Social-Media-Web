@@ -11,6 +11,7 @@ const ChatRequestTopic = require("./models/chatRequestTopic.model");
 const ChatRequest = require("./models/chatRequest.model");
 const TopGifter = require("./models/topGifter.model");
 const Gift = require("./models/gift.model");
+const Notification = require("./models/notification.model");
 
 //private key
 const admin = require("./util/privateKey");
@@ -73,8 +74,10 @@ io.on("connection", async (socket) => {
         return;
       }
 
-      const senderIdStr = parseData.senderUserId.toString();
-      const receiverIdStr = parseData.receiverUserId.toString();
+      const senderIdStr = parseData.senderUserId.toString().trim();
+      const receiverIdStr = parseData.receiverUserId.toString().trim();
+      const senderObjectId = mongoose.Types.ObjectId.isValid(senderIdStr) ? new mongoose.Types.ObjectId(senderIdStr) : null;
+      const receiverObjectId = mongoose.Types.ObjectId.isValid(receiverIdStr) ? new mongoose.Types.ObjectId(receiverIdStr) : null;
 
       let chatTopic = null;
       if (parseData?.chatTopicId && mongoose.Types.ObjectId.isValid(parseData.chatTopicId)) {
@@ -83,11 +86,11 @@ io.on("connection", async (socket) => {
           .populate("receiverUserId", "_id name userName image fcmToken isBlock");
       }
 
-      if (!chatTopic) {
+      if (!chatTopic && senderObjectId && receiverObjectId) {
         chatTopic = await ChatTopic.findOne({
           $or: [
-            { senderUserId: parseData.senderUserId, receiverUserId: parseData.receiverUserId },
-            { senderUserId: parseData.receiverUserId, receiverUserId: parseData.senderUserId },
+            { senderUserId: senderObjectId, receiverUserId: receiverObjectId },
+            { senderUserId: receiverObjectId, receiverUserId: senderObjectId },
           ],
         })
           .populate("senderUserId", "_id name userName image fcmToken isBlock")
@@ -96,8 +99,8 @@ io.on("connection", async (socket) => {
 
       if (!chatTopic) {
         chatTopic = new ChatTopic({
-          senderUserId: parseData.senderUserId,
-          receiverUserId: parseData.receiverUserId,
+          senderUserId: senderObjectId || parseData.senderUserId,
+          receiverUserId: receiverObjectId || parseData.receiverUserId,
           isAccepted: true,
         });
         await chatTopic.save();
@@ -107,7 +110,7 @@ io.on("connection", async (socket) => {
       }
 
       const chat = new Chat({
-        senderUserId: parseData.senderUserId,
+        senderUserId: senderObjectId || parseData.senderUserId,
         messageType: parseData.messageType || 1,
         message: parseData.message || "",
         image: parseData.image || "",
@@ -130,15 +133,25 @@ io.on("connection", async (socket) => {
         ),
       ]);
 
-      const serializedData = typeof data === "string" ? data : JSON.stringify(data);
+      // Build a canonical payload from the saved chat document so both sides
+      // get the real _id, createdAt, and messageType — not the stale client data.
+      const canonicalPayload = JSON.stringify({
+        chatTopicId: chatTopic._id.toString(),
+        senderUserId: parseData.senderUserId.toString(),
+        receiverUserId: parseData.receiverUserId.toString(),
+        messageType: chat.messageType,
+        message: chat.message,
+        image: chat.image || "",
+        audio: chat.audio || "",
+        createdAt: chat.createdAt ? chat.createdAt.toISOString() : new Date().toISOString(),
+        date: chat.date,
+        _id: chat._id.toString(),
+        isChatMediaBanned: false,
+      });
 
-      // Emit to both sender and receiver rooms for immediate real-time update
-      io.in("globalRoom:" + senderIdStr).emit("message", { data: serializedData, messageId: chat._id });
-      io.in("globalRoom:" + receiverIdStr).emit("message", { data: serializedData, messageId: chat._id });
-
-      // Backwards compatibility for request screen listeners
-      io.in("globalRoom:" + senderIdStr).emit("messageRequest", { data: serializedData, messageId: chat._id });
-      io.in("globalRoom:" + receiverIdStr).emit("messageRequest", { data: serializedData, messageId: chat._id });
+      // Emit to both sender and receiver rooms for immediate real-time update (single event)
+      io.in("globalRoom:" + senderIdStr).emit("message", { data: canonicalPayload, messageId: chat._id });
+      io.in("globalRoom:" + receiverIdStr).emit("message", { data: canonicalPayload, messageId: chat._id });
 
       // FCM push notification
       let receiverUser = null;
@@ -153,22 +166,32 @@ io.on("connection", async (socket) => {
 
       if (receiverUser && !receiverUser.isBlock && receiverUser.fcmToken) {
         const adminPromise = await admin;
+        let notifBody = "New message";
+        if (chat.messageType === 3 || (chat.message && chat.message.includes("Audio"))) {
+          notifBody = "Audio";
+        } else if (chat.messageType === 2 || (chat.message && chat.message.includes("Image"))) {
+          notifBody = "Image";
+        } else if (chat.message) {
+          notifBody = chat.message.replace(/[\u00F0-\u00FF][\u0080-\u00FF]+/g, '').trim() || chat.message;
+        }
+
         const payload = {
           token: receiverUser.fcmToken,
           notification: {
-            title: `${senderUser ? senderUser.name : 'New Message'} sent you a message 📩`,
-            body: chat.message ? `🗨️ ${chat.message}` : (chat.messageType === 2 ? 'Sent an image' : 'Sent an audio message'),
+            title: `${senderUser ? senderUser.name : 'New Message'} sent you a message`,
+            body: notifBody,
             image: senderUser?.image || undefined,
           },
           data: {
             type: "CHAT",
             chatTopicId: chatTopic._id ? chatTopic._id.toString() : "",
             senderUserId: senderIdStr,
+            message: notifBody,
           },
           android: {
             priority: "high",
             notification: {
-              channelId: "chat_notifications",
+              channelId: "chat_notifications_v2",
               sound: "default",
               clickAction: "FLUTTER_NOTIFICATION_CLICK",
             },
@@ -245,11 +268,85 @@ io.on("connection", async (socket) => {
   socket.on("liveRoomConnect", async (data) => {
     console.log("liveRoomConnect  connected:   ");
 
-    const parsedData = JSON.parse(data);
+    const parsedData = typeof data === "string" ? JSON.parse(data) : data;
     console.log("liveRoomConnect connected (parsed):   ", parsedData);
 
     if (parsedData?.liveHistoryId) {
-      socket.join(parsedData.liveHistoryId);
+      const roomStr = parsedData.liveHistoryId.toString();
+      socket.join(roomStr);
+      try {
+        // Ensure viewer presence join also creates a LiveView row & persists view count
+        if (!parsedData.isHost && parsedData.userId && (parsedData.action === "join" || parsedData.action === "present")) {
+          const viewerIdStr = parsedData.userId.toString();
+          if (mongoose.Types.ObjectId.isValid(viewerIdStr) && mongoose.Types.ObjectId.isValid(roomStr)) {
+            const [liveUserDoc, liveHistDoc, existingView] = await Promise.all([
+              LiveUser.findOne({ liveHistoryId: roomStr }).select("_id userId isPkMode pkConfig view").lean(),
+              LiveHistory.findById(roomStr).select("userId totalUser").lean(),
+              LiveView.findOne({ userId: viewerIdStr, liveHistoryId: roomStr }).lean(),
+            ]);
+            const hostUidStr = (liveUserDoc?.userId || liveHistDoc?.userId || "").toString();
+            if (hostUidStr !== viewerIdStr && !existingView) {
+              const userDoc = await User.findById(viewerIdStr).select("name userName image").lean();
+              if (userDoc) {
+                await LiveView.create({
+                  userId: viewerIdStr,
+                  liveHistoryId: roomStr,
+                  name: userDoc.name || userDoc.userName || parsedData.name || "Viewer",
+                  userName: userDoc.userName || parsedData.userName || "",
+                  image: userDoc.image || parsedData.image || "",
+                }).catch(() => null);
+              }
+            }
+            const viewCountNow = await LiveView.countDocuments({ liveHistoryId: roomStr });
+            const persistedNow = Math.max(viewCountNow, liveHistDoc?.totalUser || 0, liveUserDoc?.view || 0);
+            if (persistedNow > 0) {
+              await Promise.all([
+                LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: persistedNow } }).catch(() => null),
+                LiveUser.updateOne({ liveHistoryId: roomStr }, { $max: { view: persistedNow } }).catch(() => null),
+              ]);
+              io.emit("liveUserViewUpdate", {
+                liveHistoryId: roomStr,
+                userId: hostUidStr,
+                host2Id: liveUserDoc?.pkConfig?.host2Id?.toString() || "",
+                view: persistedNow,
+              });
+            }
+          }
+        }
+
+        // Host viewer count sync (works for both solo live and PK mode)
+        if (parsedData.isHost && (parsedData.action === "pk_sync" || parsedData.action === "host_sync")) {
+          const joinedLen = Array.isArray(parsedData.joinedIds) ? parsedData.joinedIds.length : 0;
+          const cumCount = Number(parsedData.cumulativeViewers || 0) || 0;
+          const hostSyncedCount = Math.max(joinedLen, cumCount);
+          if (hostSyncedCount > 0 && mongoose.Types.ObjectId.isValid(roomStr)) {
+            const liveUserDoc = await LiveUser.findOne({ liveHistoryId: roomStr }).select("userId isPkMode pkConfig view").lean();
+            await Promise.all([
+              LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: hostSyncedCount } }).catch(() => null),
+              LiveUser.updateOne({ liveHistoryId: roomStr }, { $max: { view: hostSyncedCount } }).catch(() => null),
+            ]);
+            if (liveUserDoc?.isPkMode && liveUserDoc?.pkConfig?.host2LiveId) {
+              const oppRoomId = liveUserDoc.pkConfig.host2LiveId.toString();
+              if (oppRoomId && mongoose.Types.ObjectId.isValid(oppRoomId)) {
+                await Promise.all([
+                  LiveHistory.updateOne({ _id: oppRoomId }, { $max: { totalUser: hostSyncedCount } }).catch(() => null),
+                  LiveUser.updateOne({ liveHistoryId: oppRoomId }, { $max: { view: hostSyncedCount } }).catch(() => null),
+                ]);
+              }
+            }
+            io.emit("liveUserViewUpdate", {
+              liveHistoryId: roomStr,
+              userId: (liveUserDoc?.userId || parsedData.userId || "").toString(),
+              host2Id: liveUserDoc?.pkConfig?.host2Id?.toString() || "",
+              view: hostSyncedCount,
+            });
+          }
+        }
+
+        const viewers = await LiveView.find({ liveHistoryId: roomStr }).lean();
+        socket.emit("listLiveViewers", viewers);
+        socket.emit("addView", viewers.length);
+      } catch (_) {}
     }
     const sockets = await io.in(globalRoom).fetchSockets();
     sockets?.length ? sockets[0].join(parsedData.liveHistoryId) : console.log("sockets not able to emit");
@@ -267,6 +364,9 @@ io.on("connection", async (socket) => {
       }
 
       const objId = new mongoose.Types.ObjectId(liveUserObjId);
+      const requestingUserObjId = (userId && mongoose.Types.ObjectId.isValid(userId))
+        ? new mongoose.Types.ObjectId(userId)
+        : null;
 
       const pipeline = [
         {
@@ -287,7 +387,7 @@ io.on("connection", async (socket) => {
         {
           $lookup: {
             from: "followerfollowings",
-            let: { liveUserId: "$userId", requestingUserId: userId },
+            let: { liveUserId: "$userId", requestingUserId: requestingUserObjId },
             pipeline: [
               {
                 $match: {
@@ -303,7 +403,7 @@ io.on("connection", async (socket) => {
         {
           $lookup: {
             from: "followerfollowings",
-            let: { host2Id: "$pkConfig.host2Id", requestingUserId: userId },
+            let: { host2Id: "$pkConfig.host2Id", requestingUserId: requestingUserObjId },
             pipeline: [
               {
                 $match: {
@@ -322,6 +422,7 @@ io.on("connection", async (socket) => {
             liveHistoryId: 1,
             view: 1,
             isPkMode: 1,
+            pkEndTime: 1,
             userId: 1,
             name: 1,
             userName: 1,
@@ -362,14 +463,26 @@ io.on("connection", async (socket) => {
         return socket.emit("getLiveHostInfo", "Live user not found.");
       }
 
+      if (liveUserInfo.isPkMode && liveUserInfo.pkEndTime) {
+        liveUserInfo.duration = Math.max(0, Math.round((new Date(liveUserInfo.pkEndTime).getTime() - Date.now()) / 1000));
+      }
+
       socket.emit("getLiveHostInfo", liveUserInfo);
 
       // Immediately join the live room and provide live viewers list and view count to connecting socket
       if (liveUserInfo.liveHistoryId) {
         socket.join(liveUserInfo.liveHistoryId.toString());
         const viewers = await LiveView.find({ liveHistoryId: liveUserInfo.liveHistoryId }).lean();
+        let totalCount = viewers.length;
+        if (liveUserInfo.isPkMode && liveUserInfo.host2LiveId) {
+          try {
+            const oppViewers = await LiveView.find({ liveHistoryId: liveUserInfo.host2LiveId }).lean();
+            totalCount += oppViewers.length;
+          } catch (_) {}
+        }
         socket.emit("listLiveViewers", viewers);
-        socket.emit("addView", viewers.length);
+        const currentCount = Math.max(1, totalCount > 0 ? totalCount : (liveUserInfo.view || 1));
+        socket.emit("addView", currentCount);
       }
     } catch (err) {
       console.error("Error in getLiveHostInfo:", err);
@@ -377,147 +490,314 @@ io.on("connection", async (socket) => {
   });
 
   socket.on("addView", async (data) => {
-    console.log("data in addView:  ", data);
+    try {
+      console.log("data in addView:  ", data);
 
-    const dataOfaddView = JSON.parse(data);
-    console.log("parsed data in addView:  ", dataOfaddView);
+      const dataOfaddView = typeof data === "string" ? JSON.parse(data) : data;
+      console.log("parsed data in addView:  ", dataOfaddView);
+      if (!dataOfaddView?.liveHistoryId) return;
 
-    const [sockets, user, liveUser, pkLiveUser, existLiveView] = await Promise.all([
-      io.in(globalRoom).fetchSockets(),
-      User.findById(dataOfaddView.userId),
-      LiveUser.findOne({ liveHistoryId: dataOfaddView.liveHistoryId }),
-      LiveUser.findOne({ isPkMode: true, liveHistoryId: dataOfaddView.liveHistoryId }).select("pkEndTime pkConfig.host1LiveId pkConfig.host2LiveId").lean(),
-      LiveView.findOne({
-        userId: dataOfaddView.userId,
-        liveHistoryId: dataOfaddView.liveHistoryId,
-      }),
-    ]);
+      const liveHistoryIdStr = dataOfaddView.liveHistoryId.toString();
 
-    if (dataOfaddView?.liveHistoryId) {
-      socket.join(dataOfaddView.liveHistoryId.toString());
-    }
-    sockets?.length ? sockets[0].join(dataOfaddView.liveHistoryId.toString()) : console.log("sockets not able to emit");
-
-    //If PK mode active
-    if (pkLiveUser) {
-      const duration = pkLiveUser.pkEndTime ? Math.round((new Date(pkLiveUser?.pkEndTime).getTime() - new Date().getTime()) / 1000) : 0;
-
-      const [rankedLiveUser, topGifterHost1, topGifterHost2] = await Promise.all([
-        LiveUser.aggregate([{ $match: { _id: pkLiveUser._id } }, { $addFields: { duration } }]),
-        TopGifter.findOne({ liveHistoryId: dataOfaddView.liveHistoryId }).select("gifters").populate("gifters.userId", "name image isProfilePicBanned").limit(5).lean(),
-        TopGifter.findOne({ liveHistoryId: pkLiveUser.pkConfig.host2LiveId }).select("gifters").populate("gifters.userId", "name image isProfilePicBanned").limit(5).lean(),
+      const [sockets, user, liveUser, liveHistoryDoc, pkLiveUser, existLiveView] = await Promise.all([
+        io.in(globalRoom).fetchSockets(),
+        dataOfaddView.userId ? User.findById(dataOfaddView.userId) : Promise.resolve(null),
+        LiveUser.findOne({ liveHistoryId: dataOfaddView.liveHistoryId }),
+        LiveHistory.findById(dataOfaddView.liveHistoryId).select("userId totalUser").lean(),
+        LiveUser.findOne({ isPkMode: true, liveHistoryId: dataOfaddView.liveHistoryId }).select("pkEndTime pkConfig.host1LiveId pkConfig.host2LiveId pkConfig.host1Id pkConfig.host2Id").lean(),
+        dataOfaddView.userId
+          ? LiveView.findOne({
+              userId: dataOfaddView.userId,
+              liveHistoryId: dataOfaddView.liveHistoryId,
+            })
+          : Promise.resolve(null),
       ]);
 
-      if (rankedLiveUser.length > 0) {
-        io.in(dataOfaddView.liveHistoryId.toString()).emit("refreshPkRankings", rankedLiveUser[0]);
+      socket.join(liveHistoryIdStr);
+      if (sockets?.length) {
+        sockets[0].join(liveHistoryIdStr);
       }
 
-      const topGiftersHost1 = topGifterHost1?.gifters?.sort((a, b) => b.totalCoins - a.totalCoins)?.slice(0, 5) || [];
-      const topGiftersHost2 = topGifterHost2?.gifters?.sort((a, b) => b.totalCoins - a.totalCoins)?.slice(0, 5) || [];
+      // If PK mode active
+      if (pkLiveUser) {
+        const duration = pkLiveUser.pkEndTime ? Math.round((new Date(pkLiveUser?.pkEndTime).getTime() - new Date().getTime()) / 1000) : 0;
 
-      const eventData = {
-        topGiftersHost1,
-        topGiftersHost2,
-      };
+        const [rankedLiveUser, topGifterHost1, topGifterHost2] = await Promise.all([
+          LiveUser.aggregate([{ $match: { _id: pkLiveUser._id } }, { $addFields: { duration } }]),
+          TopGifter.findOne({ liveHistoryId: dataOfaddView.liveHistoryId }).select("gifters").populate("gifters.userId", "name image isProfilePicBanned").limit(5).lean(),
+          TopGifter.findOne({ liveHistoryId: pkLiveUser.pkConfig.host2LiveId }).select("gifters").populate("gifters.userId", "name image isProfilePicBanned").limit(5).lean(),
+        ]);
 
-      io.in(dataOfaddView.liveHistoryId.toString()).emit("updateTopGiftContributors", eventData);
-    }
+        if (rankedLiveUser.length > 0) {
+          io.in(liveHistoryIdStr).emit("refreshPkRankings", rankedLiveUser[0]);
+        }
 
-    if (user) {
-      if (!existLiveView) {
-        console.log("new liveView in addView ");
+        const topGiftersHost1 = topGifterHost1?.gifters?.sort((a, b) => b.totalCoins - a.totalCoins)?.slice(0, 5) || [];
+        const topGiftersHost2 = topGifterHost2?.gifters?.sort((a, b) => b.totalCoins - a.totalCoins)?.slice(0, 5) || [];
 
-        const liveView = new LiveView();
-        liveView.userId = dataOfaddView.userId;
-        liveView.liveHistoryId = dataOfaddView.liveHistoryId;
-        liveView.name = user.name || user.userName || "Viewer";
-        liveView.userName = user.userName || "";
-        liveView.image = user.image || "";
-        await liveView.save();
+        io.in(liveHistoryIdStr).emit("updateTopGiftContributors", {
+          topGiftersHost1,
+          topGiftersHost2,
+        });
       }
-    }
 
-    const view = await LiveView.find({ liveHistoryId: dataOfaddView.liveHistoryId }).lean();
-    const liveHistoryIdStr = dataOfaddView.liveHistoryId.toString();
+      const hostUserIdStr = (liveUser?.userId || liveHistoryDoc?.userId || "").toString();
+      const isHostViewingSelf = hostUserIdStr && dataOfaddView.userId && hostUserIdStr === dataOfaddView.userId.toString();
 
-    io.in(liveHistoryIdStr).emit("addView", view.length);
-    io.in(liveHistoryIdStr).emit("listLiveViewers", view);
+      if (user && !isHostViewingSelf) {
+        if (!existLiveView) {
+          console.log("new liveView in addView ");
 
-    // If in PK mode, bridge viewer update to opponent's room as well
-    if (pkLiveUser && pkLiveUser.pkConfig) {
-      const oppRoom = pkLiveUser.pkConfig.host1LiveId === dataOfaddView.liveHistoryId
-        ? pkLiveUser.pkConfig.host2LiveId
-        : pkLiveUser.pkConfig.host1LiveId;
+          const liveView = new LiveView();
+          liveView.userId = dataOfaddView.userId;
+          liveView.liveHistoryId = dataOfaddView.liveHistoryId;
+          liveView.name = user.name || user.userName || "Viewer";
+          liveView.userName = user.userName || "";
+          liveView.image = user.image || "";
+          await liveView.save();
+        }
+      }
+
+      const view = await LiveView.find({ liveHistoryId: dataOfaddView.liveHistoryId }).lean();
+      let combinedViewers = view;
+      let totalViewerCount = view.length;
+      let oppView = [];
+      let oppRoom = null;
+
+      let oppHistoryTotal = 0;
+      if (pkLiveUser && pkLiveUser.pkConfig) {
+        oppRoom = pkLiveUser.pkConfig.host1LiveId?.toString() === liveHistoryIdStr
+          ? pkLiveUser.pkConfig.host2LiveId?.toString()
+          : pkLiveUser.pkConfig.host1LiveId?.toString();
+        if (oppRoom) {
+          try {
+            const [oppViewRes, oppHistDoc] = await Promise.all([
+              LiveView.find({ liveHistoryId: oppRoom }).lean(),
+              LiveHistory.findById(oppRoom).select("totalUser").lean().catch(() => null),
+            ]);
+            oppView = oppViewRes;
+            oppHistoryTotal = oppHistDoc?.totalUser || 0;
+            const mergedMap = new Map();
+            [...view, ...oppView].forEach((v) => {
+              const uid = (v?.userId || v?._id || "").toString();
+              if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+            });
+            combinedViewers = Array.from(mergedMap.values());
+            totalViewerCount = combinedViewers.length;
+          } catch (_) {}
+        }
+      }
+
+      const persistedTotal = Math.max(totalViewerCount, liveHistoryDoc?.totalUser || 0, oppHistoryTotal);
+
+      socket.emit("addView", persistedTotal);
+      socket.emit("listLiveViewers", combinedViewers);
+      io.in(liveHistoryIdStr).emit("addView", persistedTotal);
+      io.in(liveHistoryIdStr).emit("listLiveViewers", combinedViewers);
+
+      // If in PK mode, bridge viewer update to opponent's room as well
       if (oppRoom) {
-        io.in(oppRoom).emit("listLiveViewers", view);
+        io.in(oppRoom).emit("listLiveViewers", combinedViewers);
+        io.in(oppRoom).emit("addView", persistedTotal);
       }
+
+      const targetHostUserIds = [
+        hostUserIdStr || null,
+        pkLiveUser?.pkConfig?.host1Id,
+        pkLiveUser?.pkConfig?.host2Id,
+      ].filter(Boolean);
+
+      [...new Set(targetHostUserIds.map((h) => h.toString()))].forEach((hId) => {
+        io.in("globalRoom:" + hId).emit("addView", persistedTotal);
+        io.in("globalRoom:" + hId).emit("listLiveViewers", combinedViewers);
+      });
+
+      io.emit("liveUserViewUpdate", {
+        liveHistoryId: liveHistoryIdStr,
+        userId: hostUserIdStr,
+        host2Id: pkLiveUser?.pkConfig?.host2Id?.toString() || "",
+        view: persistedTotal,
+      });
+
+      const updatePromises = [
+        LiveHistory.updateOne(
+          { _id: dataOfaddView.liveHistoryId },
+          {
+            $max: { totalUser: persistedTotal },
+          },
+        ),
+      ];
+      if (liveUser?._id) {
+        updatePromises.push(
+          LiveUser.updateOne(
+            { _id: liveUser._id },
+            {
+              $set: { view: persistedTotal },
+            },
+          ),
+        );
+      }
+      if (oppRoom) {
+        updatePromises.push(
+          LiveUser.updateOne(
+            { liveHistoryId: oppRoom },
+            { $max: { view: persistedTotal } },
+          ).catch(() => null),
+          LiveHistory.updateOne(
+            { _id: oppRoom },
+            { $max: { totalUser: persistedTotal } },
+          ).catch(() => null),
+        );
+      }
+      await Promise.all(updatePromises);
+
+      const roomSockets = await io.in(liveHistoryIdStr).fetchSockets();
+      console.log("liveHistoryId sockets in addView:  ", roomSockets?.length, "viewers:", totalViewerCount);
+    } catch (err) {
+      console.error("Error in addView:", err);
     }
-
-    await Promise.all([
-      LiveUser.updateOne(
-        { _id: liveUser?._id },
-        {
-          $set: { view: view.length },
-        },
-      ),
-      LiveHistory.updateOne(
-        { _id: dataOfaddView.liveHistoryId },
-        {
-          $set: { totalUser: view.length },
-        },
-      ),
-    ]);
-
-    const socket = await io.in(dataOfaddView.liveHistoryId).fetchSockets();
-    console.log("liveHistoryId sockets in addView:  ", socket?.length);
   });
 
   socket.on("lessView", async (data) => {
-    console.log("data in lessView:  ", data);
+    try {
+      console.log("data in lessView:  ", data);
 
-    const dataOflessView = JSON.parse(data);
-    console.log("parsed data in lessView:  ", dataOflessView);
+      const dataOflessView = typeof data === "string" ? JSON.parse(data) : data;
+      console.log("parsed data in lessView:  ", dataOflessView);
+      if (!dataOflessView?.liveHistoryId) return;
 
-    const [sockets, liveUser, existLiveView] = await Promise.all([
-      io.in(globalRoom).fetchSockets(),
-      LiveUser.findOne({ liveHistoryId: dataOflessView.liveHistoryId }),
-      LiveView.findOne({
-        userId: dataOflessView.userId,
-        liveHistoryId: dataOflessView.liveHistoryId,
-      }),
-    ]);
+      const liveHistoryIdStr = dataOflessView.liveHistoryId.toString();
 
-    sockets?.length ? sockets[0].leave(dataOflessView.liveHistoryId) : console.log("sockets not able to leave in lessView");
-    console.log("sockets in lessView:  ", sockets?.length);
+      const [sockets, liveUser, liveHistoryDoc, existLiveView] = await Promise.all([
+        io.in(globalRoom).fetchSockets(),
+        LiveUser.findOne({ liveHistoryId: dataOflessView.liveHistoryId }),
+        LiveHistory.findById(dataOflessView.liveHistoryId).select("userId").lean(),
+        dataOflessView.userId
+          ? LiveView.findOne({
+              userId: dataOflessView.userId,
+              liveHistoryId: dataOflessView.liveHistoryId,
+            })
+          : Promise.resolve(null),
+      ]);
 
-    const socket = await io.in(dataOflessView.liveHistoryId).fetchSockets();
-    console.log("liveHistoryId sockets in lessView:  ", socket?.length);
+      socket.leave(liveHistoryIdStr);
+      if (sockets?.length) {
+        sockets[0].leave(liveHistoryIdStr);
+      }
 
-    if (existLiveView) {
-      console.log("existLiveView deleted in lessView for that liveHistoryId");
-      await existLiveView.deleteOne();
+      const roomSockets = await io.in(liveHistoryIdStr).fetchSockets();
+      console.log("liveHistoryId sockets in lessView:  ", roomSockets?.length);
+
+      if (existLiveView) {
+        console.log("existLiveView deleted in lessView for that liveHistoryId");
+        await existLiveView.deleteOne();
+      }
+
+      const liveView = await LiveView.find({ liveHistoryId: dataOflessView.liveHistoryId }).lean();
+      let combinedViewers = liveView;
+      let totalCount = liveView.length;
+      let oppRoom = null;
+
+      if (liveUser?.isPkMode && liveUser?.pkConfig) {
+        oppRoom = liveUser.pkConfig.host1LiveId?.toString() === liveHistoryIdStr
+          ? liveUser.pkConfig.host2LiveId?.toString()
+          : liveUser.pkConfig.host1LiveId?.toString();
+        if (oppRoom) {
+          const oppView = await LiveView.find({ liveHistoryId: oppRoom }).lean();
+          const mergedMap = new Map();
+          [...liveView, ...oppView].forEach((v) => {
+            const uid = (v?.userId || v?._id || "").toString();
+            if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+          });
+          combinedViewers = Array.from(mergedMap.values());
+          totalCount = combinedViewers.length;
+          io.in(oppRoom).emit("lessView", totalCount);
+          io.in(oppRoom).emit("listLiveViewers", combinedViewers);
+        }
+      }
+
+      console.log("liveView in lessView:  ", totalCount);
+
+      const historyDocFull = await LiveHistory.findById(dataOflessView.liveHistoryId).select("totalUser").lean();
+      const persistedView = Math.max(totalCount, historyDocFull?.totalUser || 0);
+
+      if (liveUser) {
+        liveUser.view = persistedView;
+        await liveUser.save();
+      }
+      if (oppRoom) {
+        await LiveUser.updateOne({ liveHistoryId: oppRoom }, { $set: { view: persistedView } }).catch(() => null);
+      }
+
+      io.in(liveHistoryIdStr).emit("lessView", totalCount);
+      io.in(liveHistoryIdStr).emit("listLiveViewers", combinedViewers);
+
+      const targetHostIds = [
+        liveUser?.userId || liveHistoryDoc?.userId,
+        liveUser?.pkConfig?.host1Id,
+        liveUser?.pkConfig?.host2Id,
+      ].filter(Boolean);
+      [...new Set(targetHostIds.map((h) => h.toString()))].forEach((hId) => {
+        io.in("globalRoom:" + hId).emit("lessView", totalCount);
+        io.in("globalRoom:" + hId).emit("listLiveViewers", combinedViewers);
+      });
+      io.emit("liveUserViewUpdate", {
+        liveHistoryId: liveHistoryIdStr,
+        userId: (liveUser?.userId || liveHistoryDoc?.userId || "").toString(),
+        host2Id: liveUser?.pkConfig?.host2Id?.toString() || "",
+        view: persistedView,
+      });
+    } catch (err) {
+      console.error("Error in lessView:", err);
     }
-
-    const liveView = await LiveView.find({ liveHistoryId: dataOflessView.liveHistoryId }).lean();
-    console.log("liveView in lessView:  ", liveView.length);
-
-    if (liveUser) {
-      liveUser.view = liveView.length;
-      await liveUser.save();
-    }
-
-    io.in(dataOflessView?.liveHistoryId).emit("lessView", liveView.length);
-    io.in(dataOflessView?.liveHistoryId).emit("listLiveViewers", liveView);
   });
 
-  // getLiveViewers: host can request the current list of viewers for Invite Multi-Live sheet
+  // getLiveViewers: host or guest can request the current list of viewers
   socket.on("getLiveViewers", async (data) => {
     try {
       const { liveHistoryId } = typeof data === "string" ? JSON.parse(data) : data;
       if (!liveHistoryId) return;
-      const viewers = await LiveView.find({ liveHistoryId }).lean();
+      const roomStr = liveHistoryId.toString();
+      socket.join(roomStr);
+      const [initialViewers, liveHistoryDoc, pkLiveUser] = await Promise.all([
+        LiveView.find({ liveHistoryId: roomStr }).lean(),
+        LiveHistory.findById(roomStr).select("totalUser").lean().catch(() => null),
+        LiveUser.findOne({
+          isPkMode: true,
+          $or: [
+            { liveHistoryId: roomStr },
+            { "pkConfig.host1LiveId": roomStr },
+            { "pkConfig.host2LiveId": roomStr },
+          ],
+        }).select("pkConfig").lean(),
+      ]);
+      let viewers = initialViewers;
+      let totalCount = Math.max(viewers.length, liveHistoryDoc?.totalUser || 0);
+
+      if (pkLiveUser && pkLiveUser.pkConfig) {
+        const oppId = pkLiveUser.pkConfig.host1LiveId?.toString() === roomStr
+          ? pkLiveUser.pkConfig.host2LiveId?.toString()
+          : pkLiveUser.pkConfig.host1LiveId?.toString();
+        if (oppId) {
+          try {
+            const [oppViewers, oppHistory] = await Promise.all([
+              LiveView.find({ liveHistoryId: oppId }).lean(),
+              LiveHistory.findById(oppId).select("totalUser").lean().catch(() => null),
+            ]);
+            const mergedMap = new Map();
+            [...viewers, ...oppViewers].forEach((v) => {
+              const uid = (v?.userId || v?._id || "").toString();
+              if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+            });
+            viewers = Array.from(mergedMap.values());
+            totalCount = Math.max(viewers.length, liveHistoryDoc?.totalUser || 0, oppHistory?.totalUser || 0);
+          } catch (_) {}
+        }
+      }
+
       socket.emit("listLiveViewers", viewers);
-      console.log(`[getLiveViewers] Sent ${viewers.length} viewers to socket ${socket.id}`);
+      socket.emit("addView", totalCount);
+      console.log(`[getLiveViewers] Sent ${viewers.length} viewers (totalCount: ${totalCount}) to socket ${socket.id}`);
     } catch (err) {
       console.error("[getLiveViewers] error:", err);
     }
@@ -556,9 +836,6 @@ io.on("connection", async (socket) => {
           io.in(host2Room).emit("liveChat", data);
         }
       }
-
-      // Also ensure sender gets chat if not in room
-      socket.emit("liveChat", data);
 
       if (dataOfComment?.liveHistoryId) {
         const liveHistory = await LiveHistory.findById(dataOfComment.liveHistoryId);
@@ -650,8 +927,8 @@ io.on("connection", async (socket) => {
         ),
       ]);
 
-      const socket = await io.in(giftData.liveHistoryId).fetchSockets();
-      console.log("liveHistoryId socket in gift:  ", socket.length);
+      const giftRoomSockets = await io.in(giftData.liveHistoryId).fetchSockets();
+      console.log("liveHistoryId socket in gift:  ", giftRoomSockets.length);
     } catch (error) {
       console.error("Error in normalUserGift:", error);
     }
@@ -721,16 +998,11 @@ io.on("connection", async (socket) => {
 
       const pkId = Math.floor(Math.random() * 10000000) + 99999999;
 
-      Date.prototype.addMinutes = function (h) {
-        this.setTime(this.getTime() + h * 1000);
-        return this;
-      };
+      let pkTime = settingJSON.pkEndTime ? Number(settingJSON.pkEndTime) : 120;
+      const endTime = new Date(Date.now() + pkTime * 1000);
+      const endTimeIso = endTime.toISOString();
 
-      let pkTime = settingJSON.pkEndTime ? settingJSON.pkEndTime : 20;
-      const endTime = new Date().addMinutes(pkTime);
-
-      var duration = Math.round((endTime - new Date().getTime()) / 1000);
-      if (duration < 0) duration = 0;
+      var duration = Math.max(0, Math.round((endTime.getTime() - Date.now()) / 1000));
 
       const [liveUser1, liveUser2] = await Promise.all([
         LiveUser.findOneAndUpdate(
@@ -740,7 +1012,7 @@ io.on("connection", async (socket) => {
           {
             $set: {
               isPkMode: true,
-              pkEndTime: endTime,
+              pkEndTime: endTimeIso,
               pkId: pkId,
               "pkConfig.host1Id": parseData?.HOST_1_ID,
               "pkConfig.host2Id": parseData?.HOST_2_ID,
@@ -785,7 +1057,7 @@ io.on("connection", async (socket) => {
           {
             $set: {
               isPkMode: true,
-              pkEndTime: endTime,
+              pkEndTime: endTimeIso,
               pkId: pkId,
               "pkConfig.host1Id": parseData?.HOST_2_ID,
               "pkConfig.host2Id": parseData?.HOST_1_ID,
@@ -843,6 +1115,8 @@ io.on("connection", async (socket) => {
               coin: 1,
               duration: 1,
               isPkMode: 1,
+              pkEndTime: 1,
+              pkId: 1,
               pkConfig: 1,
               liveHistoryId: 1,
               view: 1,
@@ -866,6 +1140,8 @@ io.on("connection", async (socket) => {
               coin: 1,
               duration: 1,
               isPkMode: 1,
+              pkEndTime: 1,
+              pkId: 1,
               pkConfig: 1,
               liveHistoryId: 1,
               view: 1,
@@ -886,6 +1162,141 @@ io.on("connection", async (socket) => {
 
       io.in(parseData?.HOST_1_LIVEID).emit("pkRequestResponse", event1Data);
       io.in(parseData?.HOST_2_LIVEID).emit("pkRequestResponse", event2Data);
+      io.emit("liveUserStarted", {
+        userId: parseData?.HOST_1_ID?.toString() || "",
+        liveHistoryId: parseData?.HOST_1_LIVEID?.toString() || "",
+        isPkMode: true,
+      });
+
+      try {
+        const [viewers1, viewers2, hist1, hist2] = await Promise.all([
+          LiveView.find({ liveHistoryId: parseData?.HOST_1_LIVEID }).lean(),
+          LiveView.find({ liveHistoryId: parseData?.HOST_2_LIVEID }).lean(),
+          LiveHistory.findById(parseData?.HOST_1_LIVEID).select("totalUser").lean().catch(() => null),
+          LiveHistory.findById(parseData?.HOST_2_LIVEID).select("totalUser").lean().catch(() => null),
+        ]);
+        const mergedMap = new Map();
+        [...(viewers1 || []), ...(viewers2 || [])].forEach((v) => {
+          const uid = (v?.userId || v?._id || "").toString();
+          if (uid && !mergedMap.has(uid)) mergedMap.set(uid, v);
+        });
+        const mergedViewers = Array.from(mergedMap.values());
+        const totalPkViewers = Math.max(mergedViewers.length, hist1?.totalUser || 0, hist2?.totalUser || 0);
+        await Promise.all([
+          LiveUser.updateOne({ liveHistoryId: parseData?.HOST_1_LIVEID }, { $set: { view: totalPkViewers } }).catch(() => null),
+          LiveUser.updateOne({ liveHistoryId: parseData?.HOST_2_LIVEID }, { $set: { view: totalPkViewers } }).catch(() => null),
+        ]);
+        io.in(parseData?.HOST_1_LIVEID).emit("addView", totalPkViewers);
+        io.in(parseData?.HOST_2_LIVEID).emit("addView", totalPkViewers);
+        io.in("globalRoom:" + parseData?.HOST_1_ID).emit("addView", totalPkViewers);
+        io.in("globalRoom:" + parseData?.HOST_2_ID).emit("addView", totalPkViewers);
+        io.in(parseData?.HOST_1_LIVEID).emit("listLiveViewers", mergedViewers);
+        io.in(parseData?.HOST_2_LIVEID).emit("listLiveViewers", mergedViewers);
+      } catch (_) {}
+
+      // Send PK Match push notification strictly to followers of host1 and host2
+      (async () => {
+        try {
+          const host1Id = parseData?.HOST_1_ID;
+          const host2Id = parseData?.HOST_2_ID;
+          if (!host1Id || !host2Id) return;
+
+          const host1Name = user1?.name || parseData?.HOST_1_NAME || "Host 1";
+          const host2Name = user2?.name || parseData?.HOST_2_NAME || "Host 2";
+
+          const [followers1, followers2] = await Promise.all([
+            FollowerFollowing.find({ toUserId: host1Id }).distinct("fromUserId"),
+            FollowerFollowing.find({ toUserId: host2Id }).distinct("fromUserId"),
+          ]);
+
+          const followerSet = new Set([
+            ...(followers1 || []).map((id) => id.toString()),
+            ...(followers2 || []).map((id) => id.toString()),
+          ]);
+          followerSet.delete(host1Id.toString());
+          followerSet.delete(host2Id.toString());
+
+          const targetFollowerIds = Array.from(followerSet);
+          if (targetFollowerIds.length > 0) {
+            const nowStr = moment().tz("Asia/Kolkata").format("DD/MM/YYYY, hh:mm:ss A");
+
+            // In-app notifications
+            const inAppList = targetFollowerIds.map((fId) => {
+              const follows1 = (followers1 || []).map((x) => x.toString()).includes(fId);
+              const myHost = follows1 ? host1Name : host2Name;
+              const oppHost = follows1 ? host2Name : host1Name;
+              const hostImg = follows1 ? (user1?.image || "") : (user2?.image || "");
+              return {
+                userId: fId,
+                otherUserId: follows1 ? host1Id : host2Id,
+                title: `🔥 PK Battle: ${myHost} vs ${oppHost}! ⚔️`,
+                message: `🥊 Live PK match just started! Tap to join and support ${myHost}! 🏆`,
+                image: hostImg,
+                date: nowStr,
+              };
+            });
+            Notification.insertMany(inAppList).catch((e) => console.warn("PK in-app notification error:", e.message));
+
+            // Push notifications via FCM
+            const targetUsers = await User.find({
+              _id: { $in: targetFollowerIds },
+              isBlock: false,
+            }).select("fcmToken _id").lean();
+
+            const rawTokens = targetUsers.map((u) => u.fcmToken).filter(Boolean);
+            const hostTokens = [user1?.fcmToken, user2?.fcmToken].filter(Boolean);
+            const tokens = [...new Set(rawTokens.filter(
+              (t) => typeof t === "string" && t.trim().length > 20 && !t.startsWith("dummy") && !t.startsWith("connect_default") && !t.startsWith("token_") && !hostTokens.includes(t.trim())
+            ))];
+
+            console.log(`[PK Notification] Sending to ${tokens.length} followers for PK battle between ${host1Name} and ${host2Name}`);
+
+            if (tokens.length > 0) {
+              const adminInstance = await admin;
+              for (let i = 0; i < tokens.length; i += 500) {
+                const batch = tokens.slice(i, i + 500);
+                const payload = {
+                  tokens: batch,
+                  notification: {
+                    title: `🔥 PK Battle: ${host1Name} VS ${host2Name}! ⚔️`,
+                    body: `🥊 Live PK match just started! Tap to join and support your streamer! 🏆`,
+                    image: user1?.image || undefined,
+                  },
+                  data: {
+                    type: "PK",
+                    userId: host1Id.toString(),
+                    liveHistoryId: parseData?.HOST_1_LIVEID?.toString() || "",
+                    liveUserObjId: parseData?.HOST_1_LIVE_OBJ_ID?.toString() || "",
+                    name: host1Name,
+                    image: user1?.image || "",
+                  },
+                  android: {
+                    priority: "high",
+                    notification: {
+                      channelId: "high_importance_channel",
+                      priority: "high",
+                      defaultSound: true,
+                      defaultVibrateTimings: true,
+                    },
+                  },
+                };
+
+                adminInstance
+                  .messaging()
+                  .sendEachForMulticast(payload)
+                  .then((res) => {
+                    console.log(`[PK Notification] Result: ${res.successCount} success, ${res.failureCount} failed`);
+                  })
+                  .catch((err) => {
+                    console.error("Error sending PK multicast notification:", err);
+                  });
+              }
+            }
+          }
+        } catch (pkErr) {
+          console.warn("PK notification setup error:", pkErr.message);
+        }
+      })();
 
       // const pkHostsInfo = await LiveUser.find({
       //   isPkMode: true,
@@ -974,28 +1385,52 @@ io.on("connection", async (socket) => {
       return;
     }
 
-    const [liveUser1, liveUser2] = await Promise.all([
-      LiveUser.findOne({ userId: receiverPkLiveUser.pkConfig.host1Id, isPkMode: true }),
-      LiveUser.findOne({ userId: receiverPkLiveUser.pkConfig.host2Id, isPkMode: true }),
+    const targetUserIdStr = (receiverUsers[0] || "").toString().trim();
+    const hostAId = receiverPkLiveUser.pkConfig?.host1Id?.toString();
+    const hostBId = receiverPkLiveUser.pkConfig?.host2Id?.toString();
+
+    const [liveUserA, liveUserB] = await Promise.all([
+      LiveUser.findOne({ userId: hostAId, isPkMode: true }),
+      LiveUser.findOne({ userId: hostBId, isPkMode: true }),
     ]);
 
-    if (!liveUser1 || !liveUser2) {
+    if (!liveUserA || !liveUserB) {
       console.log("Hosts not found for PK");
       io.in("globalRoom:" + giftData.senderUserId).emit("submitPkBattleGift", "Something went wrong, Hosts not found for PK!");
       return;
     }
 
-    if (liveUser1) {
-      await liveUser1.updateOne({
+    const liveUser1 = liveUserA;
+    const liveUser2 = liveUserB;
+
+    // Determine which host received the gift and update both hosts symmetrically
+    if (targetUserIdStr === hostBId) {
+      // Gift went to Host B (e.g. Emily)
+      // On Host B's document: Host B is local -> increment localRank
+      await liveUserB.updateOne({
         $inc: {
           "pkConfig.localRank": coin,
           "pkConfig.host1Details.coin": coin,
         },
       });
-    }
-
-    if (liveUser2) {
-      await liveUser2.updateOne({
+      // On Host A's document: Host B is remote -> increment remoteRank
+      await liveUserA.updateOne({
+        $inc: {
+          "pkConfig.remoteRank": coin,
+          "pkConfig.host2Details.coin": coin,
+        },
+      });
+    } else {
+      // Gift went to Host A (e.g. Allen) or default
+      // On Host A's document: Host A is local -> increment localRank
+      await liveUserA.updateOne({
+        $inc: {
+          "pkConfig.localRank": coin,
+          "pkConfig.host1Details.coin": coin,
+        },
+      });
+      // On Host B's document: Host A is remote -> increment remoteRank
+      await liveUserB.updateOne({
         $inc: {
           "pkConfig.remoteRank": coin,
           "pkConfig.host2Details.coin": coin,
@@ -1101,6 +1536,8 @@ io.on("connection", async (socket) => {
             coin: 1,
             duration: 1,
             isPkMode: 1,
+            pkEndTime: 1,
+            pkId: 1,
             pkConfig: 1,
             liveHistoryId: 1,
             view: 1,
@@ -1121,6 +1558,8 @@ io.on("connection", async (socket) => {
             coin: 1,
             duration: 1,
             isPkMode: 1,
+            pkEndTime: 1,
+            pkId: 1,
             pkConfig: 1,
             liveHistoryId: 1,
             view: 1,
@@ -1132,14 +1571,14 @@ io.on("connection", async (socket) => {
     if (liveUser1?.pkConfig?.host1LiveId) {
       io.in(liveUser1.pkConfig.host1LiveId).emit("submitPkBattleGift", {
         giftData,
-        response: host2Response[0],
+        response: host1Response[0],
       });
     }
 
     if (liveUser2?.pkConfig?.host1LiveId) {
       io.in(liveUser2.pkConfig.host1LiveId).emit("submitPkBattleGift", {
         giftData,
-        response: host1Response[0],
+        response: host2Response[0],
       });
     }
 
@@ -1162,18 +1601,37 @@ io.on("connection", async (socket) => {
     console.log("parsedData in terminatePkBattle: ", parsedData);
 
     try {
-      const [user, liveUser, liveHistory] = await Promise.all([
+      const lookupUserId = (parsedData?.userId || parsedData?.pkEndUserId || "").toString();
+      const lookupHistoryId = (parsedData?.liveHistoryId || "").toString();
+
+      let [user, liveUser, liveHistory] = await Promise.all([
         User.findOne({
-          _id: parsedData?.userId,
-          liveHistoryId: parsedData?.liveHistoryId,
+          _id: lookupUserId,
+          ...(lookupHistoryId ? { liveHistoryId: lookupHistoryId } : {}),
         }),
         LiveUser.findOne({
           isPkMode: true,
-          userId: parsedData?.userId,
-          liveHistoryId: parsedData?.liveHistoryId,
+          ...(lookupUserId ? { userId: lookupUserId } : {}),
+          ...(lookupHistoryId ? { liveHistoryId: lookupHistoryId } : {}),
         }),
-        LiveHistory.findById(parsedData?.liveHistoryId),
+        lookupHistoryId ? LiveHistory.findById(lookupHistoryId) : Promise.resolve(null),
       ]);
+
+      if (!liveUser) {
+        liveUser = await LiveUser.findOne({
+          isPkMode: true,
+          $or: [
+            { "pkConfig.host1Id": lookupUserId },
+            { "pkConfig.host2Id": lookupUserId },
+            { "pkConfig.host1LiveId": lookupHistoryId },
+            { "pkConfig.host2LiveId": lookupHistoryId },
+          ],
+        });
+      }
+
+      if (!user && lookupUserId) {
+        user = await User.findById(lookupUserId);
+      }
 
       if (!user) {
         console.error("User not found.");
@@ -1202,19 +1660,77 @@ io.on("connection", async (socket) => {
 
           let winnerHost1 = 0;
           let winnerHost2 = 0;
+          const isForfeit = parsedData?.isManualMode === true || parsedData?.isForfeit === true;
+          const forfeitingUserId = (parsedData?.pkEndUserId || parsedData?.userId || "").toString();
+          const host1IdStr = (liveUser.pkConfig?.host1Id || "").toString();
+          const host2IdStr = (liveUser.pkConfig?.host2Id || "").toString();
+          const combinedRank = (liveUser.pkConfig?.localRank || 0) + (liveUser.pkConfig?.remoteRank || 0);
+          const winnerFullPoints = combinedRank > 0 ? combinedRank : 100;
 
-          if (liveUser.pkConfig.localRank > liveUser.pkConfig.remoteRank) {
-            winnerHost1 = 2;
-            winnerHost2 = 1;
-          } else if (liveUser.pkConfig.localRank < liveUser.pkConfig.remoteRank) {
-            winnerHost1 = 1;
-            winnerHost2 = 2;
+          if (isForfeit && forfeitingUserId) {
+            if (forfeitingUserId === host1IdStr) {
+              // Caller exited early -> opponent (host2) wins with full points
+              winnerHost1 = 1;
+              winnerHost2 = 2;
+              await Promise.all([
+                LiveUser.findOneAndUpdate(
+                  { _id: liveUser._id },
+                  {
+                    "pkConfig.isWinner": 1,
+                    "pkConfig.localRank": 0,
+                    "pkConfig.remoteRank": winnerFullPoints,
+                  },
+                  { new: true, lean: true },
+                ),
+                LiveUser.findOneAndUpdate(
+                  { userId: liveUser.pkConfig.host2Id },
+                  {
+                    "pkConfig.isWinner": 2,
+                    "pkConfig.localRank": winnerFullPoints,
+                    "pkConfig.remoteRank": 0,
+                  },
+                  { new: true, lean: true },
+                ),
+              ]);
+            } else {
+              // Opponent exited early -> host1 wins with full points
+              winnerHost1 = 2;
+              winnerHost2 = 1;
+              await Promise.all([
+                LiveUser.findOneAndUpdate(
+                  { _id: liveUser._id },
+                  {
+                    "pkConfig.isWinner": 2,
+                    "pkConfig.localRank": winnerFullPoints,
+                    "pkConfig.remoteRank": 0,
+                  },
+                  { new: true, lean: true },
+                ),
+                LiveUser.findOneAndUpdate(
+                  { userId: liveUser.pkConfig.host2Id },
+                  {
+                    "pkConfig.isWinner": 1,
+                    "pkConfig.localRank": 0,
+                    "pkConfig.remoteRank": winnerFullPoints,
+                  },
+                  { new: true, lean: true },
+                ),
+              ]);
+            }
+          } else {
+            if (liveUser.pkConfig.localRank > liveUser.pkConfig.remoteRank) {
+              winnerHost1 = 2;
+              winnerHost2 = 1;
+            } else if (liveUser.pkConfig.localRank < liveUser.pkConfig.remoteRank) {
+              winnerHost1 = 1;
+              winnerHost2 = 2;
+            }
+
+            await Promise.all([
+              LiveUser.findOneAndUpdate({ _id: liveUser._id }, { "pkConfig.isWinner": winnerHost1 }, { new: true, lean: true }),
+              LiveUser.findOneAndUpdate({ userId: liveUser.pkConfig.host2Id }, { "pkConfig.isWinner": winnerHost2 }, { new: true, lean: true }),
+            ]);
           }
-
-          await Promise.all([
-            LiveUser.findOneAndUpdate({ _id: liveUser._id }, { "pkConfig.isWinner": winnerHost1 }, { new: true, lean: true }),
-            LiveUser.findOneAndUpdate({ userId: liveUser.pkConfig.host2Id }, { "pkConfig.isWinner": winnerHost2 }, { new: true, lean: true }),
-          ]);
 
           const [responseForUser1, responseForUser2] = await Promise.all([
             LiveUser.aggregate([
@@ -1277,38 +1793,49 @@ io.on("connection", async (socket) => {
 
           io.in(liveUser.pkConfig.host1LiveId).emit("terminatePkBattle", {
             isManualMode: parsedData?.isManualMode,
+            isForfeit: isForfeit,
             pkEndUserId: parsedData?.pkEndUserId,
             data: responseForUser2[0],
             winner: responseForUser2[0]?.pkConfig.isWinner == 2 ? responseForUser2[0]?.pkConfig.host1Details : responseForUser2[0]?.pkConfig.host2Details,
           });
 
-          io.in(liveUser.pkConfig.host2LiveId).emit("terminatePkBattle", {
+          const oppPayload = {
             isManualMode: parsedData?.isManualMode,
+            isForfeit: isForfeit,
             pkEndUserId: parsedData?.pkEndUserId,
             data: responseForUser1[0],
             winner: responseForUser1[0]?.pkConfig.isWinner == 2 ? responseForUser1[0]?.pkConfig.host1Details : responseForUser1[0]?.pkConfig.host2Details,
-          });
+          };
+          io.in(liveUser.pkConfig.host2LiveId).emit("terminatePkBattle", oppPayload);
+          if (host2IdStr) {
+            io.in("globalRoom:" + host2IdStr).emit("terminatePkBattle", oppPayload);
+          }
 
           if (parsedData.isManualMode === true) {
             console.log("isManualMode listen in terminatePkBattle:   ", parsedData.isManualMode);
 
-            if (liveHistory) {
+            const forfeitingUserDoc = forfeitingUserId ? await User.findById(forfeitingUserId) : user;
+            const forfeitingHistDoc = forfeitingUserDoc?.liveHistoryId
+              ? await LiveHistory.findById(forfeitingUserDoc.liveHistoryId)
+              : (liveHistory?.userId?.toString() === forfeitingUserId ? liveHistory : null);
+
+            if (forfeitingHistDoc) {
               const endTime = moment().tz("Asia/Kolkata").format();
-              const start = moment.tz(liveHistory.startTime, "Asia/Kolkata");
+              const start = moment.tz(forfeitingHistDoc.startTime, "Asia/Kolkata");
               const end = moment.tz(endTime, "Asia/Kolkata");
               const duration = moment.utc(end.diff(start)).format("HH:mm:ss");
 
-              liveHistory.endTime = endTime;
-              liveHistory.duration = duration;
-              await liveHistory?.save();
+              forfeitingHistDoc.endTime = endTime;
+              forfeitingHistDoc.duration = duration;
+              await forfeitingHistDoc.save().catch(() => null);
             }
 
-            if (user.isLive) {
-              console.log("liveUser and related liveView deleted in pkEnd");
+            if (forfeitingUserDoc?.isLive) {
+              console.log("forfeiting user live ended in pkEnd:", forfeitingUserId);
 
               await Promise.all([
                 User.findOneAndUpdate(
-                  { _id: user._id },
+                  { _id: forfeitingUserDoc._id },
                   {
                     $set: { isLive: false, isBusy: false, liveHistoryId: null },
                   },
@@ -1316,18 +1843,48 @@ io.on("connection", async (socket) => {
                 ),
                 LiveUser.deleteOne({
                   isPkMode: true,
-                  userId: user._id,
-                  liveHistoryId: liveHistory._id,
+                  userId: forfeitingUserDoc._id,
                 }),
-                LiveView.deleteMany({ liveHistoryId: liveHistory._id }),
+                forfeitingHistDoc ? LiveView.deleteMany({ liveHistoryId: forfeitingHistDoc._id }) : Promise.resolve(),
               ]);
+
+              io.emit("liveUserLeft", {
+                userId: forfeitingUserDoc._id.toString(),
+                liveHistoryId: forfeitingHistDoc?._id?.toString() || "",
+              });
             }
 
-            const sockets = await io.in(parsedData?.liveHistoryId).fetchSockets();
-            sockets?.length ? io.socketsLeave(parsedData?.liveHistoryId) : console.log("sockets not able to leave in terminatePkBattle");
+            const forfeitingLiveId = forfeitingHistDoc?._id?.toString() || (forfeitingUserId === host1IdStr ? liveUser.pkConfig?.host1LiveId : liveUser.pkConfig?.host2LiveId);
+            if (forfeitingLiveId) {
+              const sockets = await io.in(forfeitingLiveId).fetchSockets();
+              sockets?.length ? io.socketsLeave(forfeitingLiveId) : null;
+            }
           }
 
+          io.emit("pkMatchEnded", {
+            liveHistoryId: parsedData?.liveHistoryId?.toString() || "",
+            userId: user._id.toString(),
+          });
+
+          // Preserve total/peak viewer count on remaining host after PK ends
+          const host1HistId = liveUser.pkConfig?.host1LiveId;
+          const host2HistId = liveUser.pkConfig?.host2LiveId;
+          const [h1Hist, h2Hist, h1Lu, h2Lu] = await Promise.all([
+            host1HistId ? LiveHistory.findById(host1HistId).select("totalUser").lean().catch(() => null) : Promise.resolve(null),
+            host2HistId ? LiveHistory.findById(host2HistId).select("totalUser").lean().catch(() => null) : Promise.resolve(null),
+            LiveUser.findOne({ userId: liveUser.pkConfig?.host1Id }).select("view").lean().catch(() => null),
+            LiveUser.findOne({ userId: liveUser.pkConfig?.host2Id }).select("view").lean().catch(() => null),
+          ]);
+          const maxPkViews = Math.max(h1Hist?.totalUser || 0, h2Hist?.totalUser || 0, h1Lu?.view || 0, h2Lu?.view || 0);
+
           await Promise.all([
+            ...(maxPkViews > 0
+              ? [
+                  LiveUser.updateMany({ pkId: liveUser.pkId }, { $max: { view: maxPkViews } }).catch(() => null),
+                  ...(host1HistId ? [LiveHistory.updateOne({ _id: host1HistId }, { $max: { totalUser: maxPkViews } }).catch(() => null)] : []),
+                  ...(host2HistId ? [LiveHistory.updateOne({ _id: host2HistId }, { $max: { totalUser: maxPkViews } }).catch(() => null)] : []),
+                ]
+              : []),
             LiveUser.updateMany(
               { pkId: liveUser.pkId },
               {
@@ -1631,41 +2188,65 @@ io.on("connection", async (socket) => {
     socket.on("endLive", async (data) => {
     console.log("data in endLive: ", data);
 
-    const parsedData = JSON.parse(data);
+    const parsedData = typeof data === "string" ? JSON.parse(data) : data;
     console.log("parsedData in endLive: ", parsedData);
 
-    io.in(parsedData?.liveHistoryId).emit("endLive", data);
-      if (parsedData?.liveHistoryId) {
-        liveCoHostRequests.delete(parsedData.liveHistoryId.toString());
-        liveCoHostParticipants.delete(parsedData.liveHistoryId.toString());
-      }
+    const liveHistoryIdStr = (parsedData?.liveHistoryId || "").toString();
+    const fallbackUserIdStr = (parsedData?.userId || "").toString();
+
+    if (liveHistoryIdStr) {
+      io.in(liveHistoryIdStr).emit("endLive", data);
+      liveCoHostRequests.delete(liveHistoryIdStr);
+      liveCoHostParticipants.delete(liveHistoryIdStr);
+    }
 
     try {
-      const [user, liveHistory] = await Promise.all([User.findOne({ liveHistoryId: parsedData?.liveHistoryId }), LiveHistory.findById(parsedData?.liveHistoryId)]);
+      const [user, liveHistory, liveUserDoc] = await Promise.all([
+        liveHistoryIdStr
+          ? User.findOne({ $or: [{ liveHistoryId: liveHistoryIdStr }, ...(fallbackUserIdStr ? [{ _id: fallbackUserIdStr }] : [])] })
+          : (fallbackUserIdStr ? User.findById(fallbackUserIdStr) : Promise.resolve(null)),
+        liveHistoryIdStr ? LiveHistory.findById(liveHistoryIdStr) : Promise.resolve(null),
+        liveHistoryIdStr ? LiveUser.findOne({ liveHistoryId: liveHistoryIdStr }).lean() : Promise.resolve(null),
+      ]);
 
-      if (user) {
-        if (user.isLive) {
-          const endTime = moment().tz("Asia/Kolkata").format();
-          const start = moment.tz(liveHistory.startTime, "Asia/Kolkata");
-          const end = moment.tz(endTime, "Asia/Kolkata");
-          const duration = moment.utc(end.diff(start)).format("HH:mm:ss");
+      const resolvedUserId = (user?._id || liveUserDoc?.userId || liveHistory?.userId || fallbackUserIdStr || "").toString();
 
-          liveHistory.endTime = endTime;
-          liveHistory.duration = duration;
+      if (liveHistory) {
+        const endTime = moment().tz("Asia/Kolkata").format();
+        const start = moment.tz(liveHistory.startTime, "Asia/Kolkata");
+        const end = moment.tz(endTime, "Asia/Kolkata");
+        liveHistory.endTime = endTime;
+        liveHistory.duration = moment.utc(end.diff(start)).format("HH:mm:ss");
+        await liveHistory.save().catch(() => null);
+      }
 
-          await Promise.all([
-            liveHistory?.save(),
-            User.findOneAndUpdate({ _id: user._id }, { $set: { isLive: false, liveHistoryId: null } }, { new: true }),
-            LiveUser.deleteOne({ userId: user._id }),
-            LiveView.deleteMany({ liveHistoryId: liveHistory._id }),
-            TopGifter.deleteMany({ liveHistoryId: liveHistory._id }),
-          ]);
+      const cleanupPromises = [];
+      if (resolvedUserId) {
+        cleanupPromises.push(
+          User.findOneAndUpdate({ _id: resolvedUserId }, { $set: { isLive: false, liveHistoryId: null } }, { new: true }),
+          LiveUser.deleteMany({ userId: resolvedUserId }),
+        );
+      }
+      if (liveHistoryIdStr) {
+        cleanupPromises.push(
+          LiveUser.deleteMany({ liveHistoryId: liveHistoryIdStr }),
+          LiveView.deleteMany({ liveHistoryId: liveHistoryIdStr }),
+          TopGifter.deleteMany({ liveHistoryId: liveHistoryIdStr }),
+        );
+      }
+      await Promise.all(cleanupPromises);
 
-          console.log("liveUser and related liveView deleted in endLive");
-        }
+      console.log("liveUser and related liveView deleted in endLive");
 
-        const sockets = await io.in(parsedData?.liveHistoryId).fetchSockets();
-        sockets?.length ? io.socketsLeave(parsedData?.liveHistoryId) : console.log("sockets not able to leave in endLive");
+      // Broadcast globally so Home/Audio/PK lists update immediately
+      io.emit("liveUserLeft", {
+        userId: resolvedUserId,
+        liveHistoryId: liveHistoryIdStr,
+      });
+
+      if (liveHistoryIdStr) {
+        const roomSockets = await io.in(liveHistoryIdStr).fetchSockets();
+        roomSockets?.length ? io.socketsLeave(liveHistoryIdStr) : console.log("sockets not able to leave in endLive");
       }
     } catch (error) {
       console.error("Error in endLive:", error);
@@ -1692,9 +2273,9 @@ io.on("connection", async (socket) => {
     }
 
     if (globalRoom) {
-      const socket = await io.in(globalRoom).fetchSockets();
+      const remainingGlobalSockets = await io.in(globalRoom).fetchSockets();
 
-      if (socket?.length == 0) {
+      if (remainingGlobalSockets?.length == 0) {
         const userId = new mongoose.Types.ObjectId(id);
 
         const user = await User.findById(userId);
@@ -1710,13 +2291,24 @@ io.on("connection", async (socket) => {
 
               await LiveView.deleteOne({ _id: viewerEntry._id });
 
-              const [updatedViewCount] = await Promise.all([LiveView.countDocuments({ liveHistoryId })]);
+              const [updatedViewCount, hostLiveUser, hostHistory] = await Promise.all([
+                LiveView.countDocuments({ liveHistoryId }),
+                LiveUser.findOne({ liveHistoryId }).select("userId").lean(),
+                LiveHistory.findById(liveHistoryId).select("userId totalUser").lean(),
+              ]);
 
-              await LiveUser.updateOne({ liveHistoryId }, { $set: { view: updatedViewCount } });
+              const persistedAfterDisconnect = Math.max(updatedViewCount, hostHistory?.totalUser || 0);
+              await LiveUser.updateOne({ liveHistoryId }, { $max: { view: persistedAfterDisconnect } });
 
               const remainingViewers = await LiveView.find({ liveHistoryId }).lean();
               io.in(liveHistoryId.toString()).emit("lessView", updatedViewCount);
               io.in(liveHistoryId.toString()).emit("listLiveViewers", remainingViewers);
+
+              const hostIdStr = (hostLiveUser?.userId || hostHistory?.userId || "").toString();
+              if (hostIdStr) {
+                io.in("globalRoom:" + hostIdStr).emit("lessView", updatedViewCount);
+                io.in("globalRoom:" + hostIdStr).emit("listLiveViewers", remainingViewers);
+              }
 
               const socketCount = io.sockets.adapter.rooms.get(liveHistoryId.toString())?.size || 0;
 
@@ -1737,8 +2329,11 @@ io.on("connection", async (socket) => {
             const isHost1 = pk.host1Id?.toString() === user._id.toString();
             const opponentId = isHost1 ? pk.host2Id : pk.host1Id;
 
-            const opponentLiveUser = await LiveUser.findOne({ userId: opponentId }).select("liveHistoryId");
-            console.log("opponentLiveUser in disconnect globalRoom: ", opponentLiveUser);
+            const opponentLiveUser = await LiveUser.findOne({ userId: opponentId }).lean();
+            console.log("opponentLiveUser in disconnect globalRoom: ", opponentLiveUser?._id);
+
+            const combinedRank = (pk.localRank || 0) + (pk.remoteRank || 0);
+            const winnerFullPoints = combinedRank > 0 ? combinedRank : 100;
 
             if (user.liveHistoryId) {
               io.in(user.liveHistoryId.toString()).emit("pkEndedByDisconnect", {
@@ -1749,48 +2344,82 @@ io.on("connection", async (socket) => {
               console.log("sockets found in pkEndedByDisconnect [1]", sockets?.length);
             }
 
-            if (opponentLiveUser?.liveHistoryId) {
-              io.in(opponentLiveUser.liveHistoryId.toString()).emit("pkEndedByDisconnect", {
-                reason: "opponent_disconnect",
-              });
-
-              const sockets = await io.in(opponentLiveUser.liveHistoryId.toString()).fetchSockets();
-              console.log("sockets found in pkEndedByDisconnect [2]", sockets?.length);
+            if (opponentLiveUser) {
+              const oppTerminatePayload = {
+                isManualMode: true,
+                isForfeit: true,
+                pkEndUserId: user._id.toString(),
+                data: {
+                  ...opponentLiveUser,
+                  pkConfig: {
+                    ...(opponentLiveUser.pkConfig || {}),
+                    isWinner: 2,
+                    localRank: winnerFullPoints,
+                    remoteRank: 0,
+                  },
+                },
+                winner: opponentLiveUser.pkConfig?.host1Details || { userId: opponentId },
+              };
+              if (opponentLiveUser.liveHistoryId) {
+                io.in(opponentLiveUser.liveHistoryId.toString()).emit("terminatePkBattle", oppTerminatePayload);
+                io.in(opponentLiveUser.liveHistoryId.toString()).emit("pkEndedByDisconnect", {
+                  reason: "opponent_disconnect",
+                });
+              }
+              if (opponentId) {
+                io.in("globalRoom:" + opponentId.toString()).emit("terminatePkBattle", oppTerminatePayload);
+              }
             }
 
             // Also emit directly to both streamers personal global rooms and update DB
             io.in("globalRoom:" + user._id.toString()).emit("pkEndedByDisconnect", { reason: "disconnect" });
             if (opponentId) {
               io.in("globalRoom:" + opponentId.toString()).emit("pkEndedByDisconnect", { reason: "opponent_disconnect" });
-              LiveUser.updateOne({ userId: opponentId }, { $set: { isPkMode: false, liveType: 1 } }).catch(e => console.log(e));
+              LiveUser.updateOne({ userId: opponentId }, { $set: { isPkMode: false, isPkRound: false, pkId: null, pkEndTime: null, liveType: 1 } }).catch(e => console.log(e));
             }
+            io.emit("pkMatchEnded", { userId: user._id.toString(), liveHistoryId: (user.liveHistoryId || "").toString() });
           }
 
           if (user.isLive) {
-            const liveHistory = await LiveHistory.findById(user.liveHistoryId);
+            const disconnectedHistoryId = user.liveHistoryId;
+            const liveHistory = disconnectedHistoryId ? await LiveHistory.findById(disconnectedHistoryId) : null;
             console.log("liveHistory in disconnect globalRoom: ", liveHistory);
 
-            const endTime = moment().tz("Asia/Kolkata").format();
-            const start = moment.tz(liveHistory?.startTime, "Asia/Kolkata");
-            const end = moment.tz(endTime, "Asia/Kolkata");
-            const duration = moment.utc(end.diff(start)).format("HH:mm:ss");
+            if (liveHistory) {
+              const endTime = moment().tz("Asia/Kolkata").format();
+              const start = moment.tz(liveHistory.startTime, "Asia/Kolkata");
+              const end = moment.tz(endTime, "Asia/Kolkata");
+              const duration = moment.utc(end.diff(start)).format("HH:mm:ss");
 
-            liveHistory.endTime = endTime;
-            liveHistory.duration = duration;
+              liveHistory.endTime = endTime;
+              liveHistory.duration = duration;
+              await liveHistory.save().catch(() => null);
+            }
 
             await Promise.all([
-              liveHistory?.save(),
               User.findOneAndUpdate({ _id: user._id }, { $set: { isOnline: false, isLive: false, liveHistoryId: null } }, { new: true }),
-              LiveUser.deleteOne({ userId: user._id }),
-              LiveView.deleteMany({ liveHistoryId: liveHistory._id }),
-              TopGifter.deleteMany({ liveHistoryId: liveHistory._id }),
+              LiveUser.deleteMany({ userId: user._id }),
+              ...(disconnectedHistoryId ? [
+                LiveView.deleteMany({ liveHistoryId: disconnectedHistoryId }),
+                TopGifter.deleteMany({ liveHistoryId: disconnectedHistoryId }),
+              ] : []),
             ]);
+
+            if (disconnectedHistoryId) {
+              io.in(disconnectedHistoryId.toString()).emit("endLive", JSON.stringify({ liveHistoryId: disconnectedHistoryId.toString(), userId: user._id.toString() }));
+            }
+            io.emit("liveUserLeft", {
+              userId: user._id.toString(),
+              liveHistoryId: (disconnectedHistoryId || "").toString(),
+            });
 
             console.log("liveUser and related liveView deleted in disconnect");
           }
 
-          const sockets = await io.in(user?.liveHistoryId?.toString()).fetchSockets();
-          sockets?.length ? io.socketsLeave(user?.liveHistoryId?.toString()) : console.log("sockets not able to leave in disconnect");
+          if (user?.liveHistoryId) {
+            const sockets = await io.in(user.liveHistoryId.toString()).fetchSockets();
+            sockets?.length ? io.socketsLeave(user.liveHistoryId.toString()) : console.log("sockets not able to leave in disconnect");
+          }
         }
       }
     }

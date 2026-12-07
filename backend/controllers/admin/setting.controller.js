@@ -159,6 +159,15 @@ exports.updateSetting = async (req, res) => {
     if ("iosAppLink" in req.body) {
       setting.iosAppLink = req.body.iosAppLink.trim();
     }
+    if ("uniqueIdPrefix" in req.body) {
+      setting.uniqueIdPrefix = String(req.body.uniqueIdPrefix || "").replace(/\D/g, "").slice(0, 6);
+    }
+    if ("uniqueIdLength" in req.body) {
+      const parsedLen = parseInt(req.body.uniqueIdLength, 10);
+      if (!isNaN(parsedLen) && parsedLen >= 6 && parsedLen <= 12) {
+        setting.uniqueIdLength = parsedLen;
+      }
+    }
 
     if (req.body.androidAssetLinks !== undefined) {
       let parsedAndroidAssetLinks = req.body.androidAssetLinks;

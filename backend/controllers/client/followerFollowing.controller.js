@@ -52,6 +52,16 @@ exports.followUnfollowUser = async (req, res) => {
         toUserId: toUser._id,
       });
 
+      if (global.io) {
+        const payload = {
+          fromUserId: fromUser._id.toString(),
+          toUserId: toUser._id.toString(),
+          isFollow: false,
+        };
+        global.io.in("globalRoom:" + toUser._id.toString()).emit("userFollowUpdated", payload);
+        global.io.in("globalRoom:" + fromUser._id.toString()).emit("userFollowUpdated", payload);
+      }
+
       return res.status(200).json({
         status: true,
         message: `Someone has just stopped following you!`,
@@ -62,6 +72,16 @@ exports.followUnfollowUser = async (req, res) => {
       followerFollowing.fromUserId = fromUser._id;
       followerFollowing.toUserId = toUser._id;
       await followerFollowing.save();
+
+      if (global.io) {
+        const payload = {
+          fromUserId: fromUser._id.toString(),
+          toUserId: toUser._id.toString(),
+          isFollow: true,
+        };
+        global.io.in("globalRoom:" + toUser._id.toString()).emit("userFollowUpdated", payload);
+        global.io.in("globalRoom:" + fromUser._id.toString()).emit("userFollowUpdated", payload);
+      }
 
       res.status(200).json({
         status: true,

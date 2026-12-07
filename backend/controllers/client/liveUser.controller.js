@@ -3,6 +3,7 @@ const LiveUser = require("../../models/liveUser.model");
 //import model
 const User = require("../../models/user.model");
 const LiveHistory = require("../../models/liveHistory.model");
+const History = require("../../models/history.model");
 const Livevideo = require("../../models/livevideo.model");
 const FollowerFollowing = require("../../models/followerFollowing.model");
 const Notification = require("../../models/notification.model");
@@ -68,6 +69,7 @@ exports.liveUser = async (req, res) => {
     let liveUserData;
     const liveUser = new LiveUser();
     liveUser.liveHistoryId = liveHistory._id;
+    liveUser.isAudioLive = req.query.isAudioLive === "true" || req.body?.isAudioLive === true;
 
     try {
       const { appId } = getAgoraCredentials();
@@ -111,72 +113,67 @@ exports.liveUser = async (req, res) => {
       Notification.insertMany(inAppNotifications).catch((err) => console.warn("Failed creating follower in-app notifications:", err.message));
     }
 
-    // 3. Find target users for push notification: prioritize followers
-    let targetUserQuery = {
-      _id: { $ne: existUser._id },
-      isBlock: false,
-    };
+    // 3. Find target users for push notification: strictly followers of the host
     if (followerIds.length > 0) {
-      // Send to all followers
-      targetUserQuery._id = { $in: followerIds, $ne: existUser._id };
-    } else {
-      // If 0 followers, notify active non-live users (up to 100)
-      targetUserQuery.isLive = false;
-    }
+      const targetUsers = await User.find({
+        _id: { $in: followerIds, $ne: existUser._id },
+        isBlock: false,
+      }).select("fcmToken _id").limit(500).lean();
 
-    const targetUsers = await User.find(targetUserQuery).select("fcmToken _id").limit(500).lean();
+      const rawTokens = targetUsers.map((u) => u.fcmToken).filter(Boolean);
+      const hostFcmToken = (existUser.fcmToken || "").trim();
 
-    const rawTokens = targetUsers.map((u) => u.fcmToken).filter(Boolean);
-    const hostFcmToken = (existUser.fcmToken || "").trim();
+      const tokens = [...new Set(rawTokens.filter(
+        (t) => typeof t === "string" && t.trim().length > 20 && !t.startsWith("dummy") && !t.startsWith("connect_default") && !t.startsWith("token_") && t.trim() !== hostFcmToken
+      ))];
 
-    const tokens = [...new Set(rawTokens.filter(
-      (t) => typeof t === "string" && t.trim().length > 20 && !t.startsWith("dummy") && !t.startsWith("connect_default") && !t.startsWith("token_") && t.trim() !== hostFcmToken
-    ))];
+      console.log(`[Live Notification] Sending to ${tokens.length} followers for host ${existUser?.name}`);
 
-    if (tokens.length !== 0) {
-      try {
-        const adminPromise = await admin;
-        // Batch in chunks of 500 (Firebase multicast limit)
-        for (let i = 0; i < tokens.length; i += 500) {
-          const batch = tokens.slice(i, i + 500);
-          const payload = {
-            tokens: batch,
-            notification: {
-              title: `${existUser?.name || "Someone"} is live now! 🚀✨`,
-              body: "📺 Tap to join the live stream and catch the action! 👉🎥👀",
-              image: existUser?.image || undefined,
-            },
-            data: {
-              type: "LIVE",
-              userId: existUser._id ? existUser._id.toString() : "",
-              liveHistoryId: liveHistory._id ? liveHistory._id.toString() : "",
-              liveUserObjId: liveUser._id ? liveUser._id.toString() : "",
-              name: existUser?.name || "",
-              image: existUser?.image || "",
-            },
-            android: {
-              priority: "high",
+      if (tokens.length !== 0) {
+        try {
+          const adminInstance = await admin;
+          // Batch in chunks of 500 (Firebase multicast limit)
+          for (let i = 0; i < tokens.length; i += 500) {
+            const batch = tokens.slice(i, i + 500);
+            const payload = {
+              tokens: batch,
               notification: {
-                channelId: "general_notifications",
-                priority: "high",
-                defaultSound: true,
-                defaultVibrateTimings: true,
+                title: `${existUser?.name || "Someone"} is live now! 🚀✨`,
+                body: "📺 Tap to join the live stream and catch the action! 👉🎥👀",
+                image: existUser?.image || undefined,
               },
-            },
-          };
+              data: {
+                type: "LIVE",
+                userId: existUser._id ? existUser._id.toString() : "",
+                liveHistoryId: liveHistory._id ? liveHistory._id.toString() : "",
+                liveUserObjId: liveUser._id ? liveUser._id.toString() : "",
+                name: existUser?.name || "",
+                image: existUser?.image || "",
+              },
+              android: {
+                priority: "high",
+                notification: {
+                  channelId: "high_importance_channel",
+                  priority: "high",
+                  defaultSound: true,
+                  defaultVibrateTimings: true,
+                },
+              },
+            };
 
-          adminPromise
-            .messaging()
-            .sendEachForMulticast(payload)
-            .then((response) => {
-              console.log(`Live notifications sent: ${response.successCount} success, ${response.failureCount} failed`);
-            })
-            .catch((error) => {
-              console.error("Error sending live multicast notification:", error);
-            });
+            adminInstance
+              .messaging()
+              .sendEachForMulticast(payload)
+              .then((response) => {
+                console.log(`Live notifications sent: ${response.successCount} success, ${response.failureCount} failed`);
+              })
+              .catch((error) => {
+                console.error("Error sending live multicast notification:", error);
+              });
+          }
+        } catch (notifyErr) {
+          console.warn("Live notification setup error:", notifyErr.message);
         }
-      } catch (notifyErr) {
-        console.warn("Live notification setup error:", notifyErr.message);
       }
     }
 
@@ -286,6 +283,7 @@ exports.getliveUserList = async (req, res) => {
               liveHistoryId: 1,
               liveUserObjId: 1,
               view: 1,
+              isAudioLive: { $literal: false },
               isPkMode: 1,
               host2Name: 1,
               host2Image: 1,
@@ -312,7 +310,10 @@ exports.getliveUserList = async (req, res) => {
                     _id: 1,
                     liveHistoryId: 1,
                     view: 1,
+                    isAudioLive: 1,
                     isPkMode: 1,
+                    "pkConfig.host2Id": 1,
+                    "pkConfig.host2LiveId": 1,
                     "pkConfig.host2Name": 1,
                     "pkConfig.host2Image": 1,
                     "pkConfig.host2Details.isProfileImageBanned": 1,
@@ -327,6 +328,68 @@ exports.getliveUserList = async (req, res) => {
               path: "$liveUser",
               preserveNullAndEmptyArrays: false,
             }
+          },
+          {
+            $lookup: {
+              from: "livehistories",
+              localField: "liveUser.liveHistoryId",
+              foreignField: "_id",
+              pipeline: [{ $project: { totalUser: 1 } }],
+              as: "liveHistory",
+            },
+          },
+          {
+            $unwind: {
+              path: "$liveHistory",
+              preserveNullAndEmptyArrays: true,
+            },
+          },
+          {
+            $lookup: {
+              from: "liveusers",
+              let: { oppId: "$liveUser.pkConfig.host2Id", isPk: "$liveUser.isPkMode" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [{ $eq: ["$$isPk", true] }, { $eq: ["$userId", "$$oppId"] }],
+                    },
+                  },
+                },
+                { $project: { view: 1, liveHistoryId: 1 } },
+              ],
+              as: "oppLiveUser",
+            },
+          },
+          {
+            $unwind: {
+              path: "$oppLiveUser",
+              preserveNullAndEmptyArrays: true,
+            },
+          },
+          {
+            $lookup: {
+              from: "livehistories",
+              localField: "oppLiveUser.liveHistoryId",
+              foreignField: "_id",
+              pipeline: [{ $project: { totalUser: 1 } }],
+              as: "oppLiveHistory",
+            },
+          },
+          {
+            $unwind: {
+              path: "$oppLiveHistory",
+              preserveNullAndEmptyArrays: true,
+            },
+          },
+          {
+            $lookup: {
+              from: "liveviews",
+              localField: "liveUser.liveHistoryId",
+              foreignField: "liveHistoryId",
+              pipeline: [{ $project: { _id: 1 } }],
+              as: "activeLiveViews",
+            },
           },
           {
             $lookup: {
@@ -345,6 +408,14 @@ exports.getliveUserList = async (req, res) => {
             },
           },
           {
+            $lookup: {
+              from: "followerfollowings",
+              localField: "_id",
+              foreignField: "toUserId",
+              as: "followers",
+            },
+          },
+          {
             $addFields: {
               videoImage: "",
               videoUrl: "",
@@ -359,7 +430,9 @@ exports.getliveUserList = async (req, res) => {
               name: 1,
               userName: 1,
               image: 1,
+              country: 1,
               countryFlagImage: 1,
+              totalFollowers: { $size: "$followers" },
               isProfileImageBanned: 1,
               isVerified: 1,
               isFake: 1,
@@ -369,8 +442,25 @@ exports.getliveUserList = async (req, res) => {
               pkMediaSources: 1,
               liveUserObjId: "$liveUser._id",
               liveHistoryId: { $cond: [{ $eq: ["$isLive", true] }, "$liveUser.liveHistoryId", null] },
-              view: { $cond: [{ $eq: ["$isLive", true] }, "$liveUser.view", 0] },
+              view: {
+                $cond: [
+                  { $eq: ["$isLive", true] },
+                  {
+                    $max: [
+                      { $ifNull: ["$liveUser.view", 0] },
+                      { $ifNull: ["$liveHistory.totalUser", 0] },
+                      { $size: "$activeLiveViews" },
+                      { $ifNull: ["$oppLiveUser.view", 0] },
+                      { $ifNull: ["$oppLiveHistory.totalUser", 0] },
+                    ],
+                  },
+                  0,
+                ],
+              },
               isPkMode: "$liveUser.isPkMode",
+              isAudioLive: { $ifNull: ["$liveUser.isAudioLive", false] },
+              host2Id: "$liveUser.pkConfig.host2Id",
+              host2LiveId: "$liveUser.pkConfig.host2LiveId",
               host2Name: "$liveUser.pkConfig.host2Name",
               host2Image: "$liveUser.pkConfig.host2Image",
               host2isProfileImageBanned: "$liveUser.pkConfig.host2Details.isProfileImageBanned",
@@ -411,7 +501,10 @@ exports.getliveUserList = async (req, res) => {
                   _id: 1,
                   liveHistoryId: 1,
                   view: 1,
+                  isAudioLive: 1,
                   isPkMode: 1,
+                  "pkConfig.host2Id": 1,
+                  "pkConfig.host2LiveId": 1,
                   "pkConfig.host2Name": 1,
                   "pkConfig.host2Image": 1,
                   "pkConfig.host2Details.isProfileImageBanned": 1,
@@ -426,6 +519,68 @@ exports.getliveUserList = async (req, res) => {
             path: "$liveUser",
             preserveNullAndEmptyArrays: false,
           }
+        },
+        {
+          $lookup: {
+            from: "livehistories",
+            localField: "liveUser.liveHistoryId",
+            foreignField: "_id",
+            pipeline: [{ $project: { totalUser: 1 } }],
+            as: "liveHistory",
+          },
+        },
+        {
+          $unwind: {
+            path: "$liveHistory",
+            preserveNullAndEmptyArrays: true,
+          },
+        },
+        {
+          $lookup: {
+            from: "liveusers",
+            let: { oppId: "$liveUser.pkConfig.host2Id", isPk: "$liveUser.isPkMode" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $and: [{ $eq: ["$$isPk", true] }, { $eq: ["$userId", "$$oppId"] }],
+                  },
+                },
+              },
+              { $project: { view: 1, liveHistoryId: 1 } },
+            ],
+            as: "oppLiveUser",
+          },
+        },
+        {
+          $unwind: {
+            path: "$oppLiveUser",
+            preserveNullAndEmptyArrays: true,
+          },
+        },
+        {
+          $lookup: {
+            from: "livehistories",
+            localField: "oppLiveUser.liveHistoryId",
+            foreignField: "_id",
+            pipeline: [{ $project: { totalUser: 1 } }],
+            as: "oppLiveHistory",
+          },
+        },
+        {
+          $unwind: {
+            path: "$oppLiveHistory",
+            preserveNullAndEmptyArrays: true,
+          },
+        },
+        {
+          $lookup: {
+            from: "liveviews",
+            localField: "liveUser.liveHistoryId",
+            foreignField: "liveHistoryId",
+            pipeline: [{ $project: { _id: 1 } }],
+            as: "activeLiveViews",
+          },
         },
         {
           $lookup: {
@@ -444,6 +599,14 @@ exports.getliveUserList = async (req, res) => {
           },
         },
         {
+          $lookup: {
+            from: "followerfollowings",
+            localField: "_id",
+            foreignField: "toUserId",
+            as: "followers",
+          },
+        },
+        {
           $addFields: {
             videoImage: "",
             videoUrl: "",
@@ -458,7 +621,9 @@ exports.getliveUserList = async (req, res) => {
             name: 1,
             userName: 1,
             image: 1,
+            country: 1,
             countryFlagImage: 1,
+            totalFollowers: { $size: "$followers" },
             isProfileImageBanned: 1,
             isVerified: 1,
             isFake: 1,
@@ -468,8 +633,25 @@ exports.getliveUserList = async (req, res) => {
             pkMediaSources: 1,
             liveUserObjId: "$liveUser._id",
             liveHistoryId: { $cond: [{ $eq: ["$isLive", true] }, "$liveUser.liveHistoryId", null] },
-            view: { $cond: [{ $eq: ["$isLive", true] }, "$liveUser.view", 0] },
+            view: {
+              $cond: [
+                { $eq: ["$isLive", true] },
+                {
+                  $max: [
+                    { $ifNull: ["$liveUser.view", 0] },
+                    { $ifNull: ["$liveHistory.totalUser", 0] },
+                    { $size: "$activeLiveViews" },
+                    { $ifNull: ["$oppLiveUser.view", 0] },
+                    { $ifNull: ["$oppLiveHistory.totalUser", 0] },
+                  ],
+                },
+                0,
+              ],
+            },
+            isAudioLive: { $ifNull: ["$liveUser.isAudioLive", false] },
             isPkMode: "$liveUser.isPkMode",
+            host2Id: "$liveUser.pkConfig.host2Id",
+            host2LiveId: "$liveUser.pkConfig.host2LiveId",
             host2Name: "$liveUser.pkConfig.host2Name",
             host2Image: "$liveUser.pkConfig.host2Image",
             host2isProfileImageBanned: "$liveUser.pkConfig.host2Details.isProfileImageBanned",
@@ -604,6 +786,310 @@ exports.fetchLiveAnalytics = async (req, res) => {
     });
   } catch (error) {
     console.error("Live summary error:", error);
+    return res.status(500).json({ status: false, message: "Internal server error.", error: error.message });
+  }
+};
+
+// Helper: aggregate top gift receivers or senders from real History (type: 1) in a time window
+async function aggregateGiftLeaderboard({ startDate, endDate, groupField, limit = 50, loginUserObjId = null }) {
+  const matchStage = {
+    type: 1,
+    [groupField]: { $ne: null },
+    createdAt: { $gte: startDate, $lt: endDate },
+  };
+
+  const [ranked, totalAgg] = await Promise.all([
+    History.aggregate([
+      { $match: matchStage },
+      {
+        $group: {
+          _id: `$${groupField}`,
+          totalCoins: { $sum: "$coin" },
+          giftCount: { $sum: 1 },
+        },
+      },
+      { $sort: { totalCoins: -1, giftCount: -1 } },
+      {
+        $lookup: {
+          from: "users",
+          localField: "_id",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $project: {
+                _id: 1,
+                name: 1,
+                userName: 1,
+                image: 1,
+                isVerified: 1,
+                isProfileImageBanned: 1,
+                uniqueId: 1,
+              },
+            },
+          ],
+          as: "user",
+        },
+      },
+      { $unwind: { path: "$user", preserveNullAndEmptyArrays: false } },
+      { $limit: limit },
+    ]),
+    History.aggregate([
+      { $match: matchStage },
+      { $group: { _id: null, totalPool: { $sum: "$coin" } } },
+    ]),
+  ]);
+
+  const totalPool = totalAgg?.[0]?.totalPool || 0;
+
+  let myRank = 0;
+  let myCoins = 0;
+
+  const formatted = ranked.map((entry, idx) => {
+    const rank = idx + 1;
+    const uid = entry.user?._id?.toString() || "";
+    if (loginUserObjId && uid === loginUserObjId.toString()) {
+      myRank = rank;
+      myCoins = entry.totalCoins || 0;
+    }
+    return {
+      rank,
+      userId: uid,
+      name: entry.user?.name || entry.user?.userName || "User",
+      userName: entry.user?.userName || "",
+      image: entry.user?.image || "",
+      isVerified: entry.user?.isVerified || false,
+      isProfileImageBanned: entry.user?.isProfileImageBanned || false,
+      uniqueId: entry.user?.uniqueId || "",
+      totalCoins: entry.totalCoins || 0,
+      giftCount: entry.giftCount || 0,
+    };
+  });
+
+  if (loginUserObjId && myRank === 0) {
+    const myAgg = await History.aggregate([
+      { $match: { ...matchStage, [groupField]: loginUserObjId } },
+      { $group: { _id: null, totalCoins: { $sum: "$coin" } } },
+    ]);
+    myCoins = myAgg?.[0]?.totalCoins || 0;
+    if (myCoins > 0) {
+      const higherCount = await History.aggregate([
+        { $match: matchStage },
+        { $group: { _id: `$${groupField}`, totalCoins: { $sum: "$coin" } } },
+        { $match: { totalCoins: { $gt: myCoins } } },
+        { $count: "count" },
+      ]);
+      myRank = (higherCount?.[0]?.count || 0) + 1;
+    }
+  }
+
+  return { list: formatted, totalPool, myRank, myCoins };
+}
+
+// Get PK Super League real dynamic leaderboard ("Point Got" & "Gift sent")
+exports.fetchPkSuperLeague = async (req, res) => {
+  try {
+    const loginUserIdStr = (req.query.userId || "").toString().trim();
+    const loginUserObjId = mongoose.Types.ObjectId.isValid(loginUserIdStr)
+      ? new mongoose.Types.ObjectId(loginUserIdStr)
+      : null;
+    const roundParam = (req.query.round || "current").toString().toLowerCase();
+
+    const now = moment().tz("Asia/Kolkata");
+    const currentWeekStart = now.clone().startOf("isoWeek");
+    const roundStartMoment = roundParam === "past"
+      ? currentWeekStart.clone().subtract(1, "week")
+      : currentWeekStart;
+    const roundEndMoment = roundStartMoment.clone().add(1, "week");
+
+    // Epoch reference for sequential round number
+    const epochStart = moment.tz("2020-01-06 00:00:00", "Asia/Kolkata");
+    const roundNumber = Math.max(1, Math.floor(roundStartMoment.diff(epochStart, "weeks")) + 1);
+
+    const startDate = roundStartMoment.toDate();
+    const endDate = roundEndMoment.toDate();
+
+    const [pointGotData, giftSentData, loginUserDoc] = await Promise.all([
+      aggregateGiftLeaderboard({
+        startDate,
+        endDate,
+        groupField: "otherUserId",
+        limit: 50,
+        loginUserObjId,
+      }),
+      aggregateGiftLeaderboard({
+        startDate,
+        endDate,
+        groupField: "userId",
+        limit: 50,
+        loginUserObjId,
+      }),
+      loginUserObjId
+        ? User.findById(loginUserObjId).select("name userName image isVerified isProfileImageBanned uniqueId").lean()
+        : Promise.resolve(null),
+    ]);
+
+    const totalPool = pointGotData.totalPool || giftSentData.totalPool || 0;
+    const rewardShares = [0.25, 0.18, 0.12, 0.08, 0.06, 0.05, 0.04, 0.03, 0.02, 0.02];
+
+    const pointGotList = pointGotData.list.map((item, idx) => ({
+      ...item,
+      points: item.totalCoins,
+      estRewards: idx < rewardShares.length && totalPool > 0 && item.totalCoins > 0
+        ? Math.floor(totalPool * rewardShares[idx])
+        : 0,
+    }));
+
+    const giftSentList = giftSentData.list.map((item, idx) => ({
+      ...item,
+      coinsSent: item.totalCoins,
+      estRewards: idx < rewardShares.length && totalPool > 0 && item.totalCoins > 0
+        ? Math.floor(totalPool * rewardShares[idx])
+        : 0,
+    }));
+
+    return res.status(200).json({
+      status: true,
+      message: "PK Super League retrieved successfully.",
+      data: {
+        roundType: roundParam === "past" ? "past" : "current",
+        roundNumber,
+        dateRange: `${roundStartMoment.format("HH:mm DD/MM/YYYY")} - ${roundEndMoment.clone().subtract(1, "minute").format("HH:mm DD/MM/YYYY")}`,
+        totalPool,
+        pointGotList,
+        giftSentList,
+        myUser: {
+          userId: loginUserDoc?._id?.toString() || loginUserIdStr,
+          name: loginUserDoc?.name || loginUserDoc?.userName || "You",
+          userName: loginUserDoc?.userName || "",
+          image: loginUserDoc?.image || "",
+          isVerified: loginUserDoc?.isVerified || false,
+          isProfileImageBanned: loginUserDoc?.isProfileImageBanned || false,
+          pointGotRank: pointGotData.myRank,
+          pointGotScore: pointGotData.myCoins,
+          giftSentRank: giftSentData.myRank,
+          giftSentScore: giftSentData.myCoins,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("fetchPkSuperLeague error:", error);
+    return res.status(500).json({ status: false, message: "Internal server error.", error: error.message });
+  }
+};
+
+// Get Hour Star Board real dynamic leaderboard ("This Hour" / "Last Hour", "Talent Board" / "User Board")
+exports.fetchHourStarBoard = async (req, res) => {
+  try {
+    const loginUserIdStr = (req.query.userId || "").toString().trim();
+    const hostIdStr = (req.query.hostId || "").toString().trim();
+
+    const loginUserObjId = mongoose.Types.ObjectId.isValid(loginUserIdStr)
+      ? new mongoose.Types.ObjectId(loginUserIdStr)
+      : null;
+    const hostObjId = mongoose.Types.ObjectId.isValid(hostIdStr)
+      ? new mongoose.Types.ObjectId(hostIdStr)
+      : null;
+
+    const now = moment().tz("Asia/Kolkata");
+    const thisHourStart = now.clone().startOf("hour");
+    const thisHourEnd = thisHourStart.clone().add(1, "hour");
+    const lastHourStart = thisHourStart.clone().subtract(1, "hour");
+    const lastHourEnd = thisHourStart.clone();
+
+    const secondsRemaining = Math.max(0, Math.floor((thisHourEnd.valueOf() - now.valueOf()) / 1000));
+
+    const [
+      thisHourTalent,
+      thisHourUser,
+      lastHourTalent,
+      lastHourUser,
+      hostThisHourAgg,
+      loginUserDoc,
+    ] = await Promise.all([
+      aggregateGiftLeaderboard({
+        startDate: thisHourStart.toDate(),
+        endDate: thisHourEnd.toDate(),
+        groupField: "otherUserId",
+        limit: 50,
+        loginUserObjId,
+      }),
+      aggregateGiftLeaderboard({
+        startDate: thisHourStart.toDate(),
+        endDate: thisHourEnd.toDate(),
+        groupField: "userId",
+        limit: 50,
+        loginUserObjId,
+      }),
+      aggregateGiftLeaderboard({
+        startDate: lastHourStart.toDate(),
+        endDate: lastHourEnd.toDate(),
+        groupField: "otherUserId",
+        limit: 50,
+        loginUserObjId,
+      }),
+      aggregateGiftLeaderboard({
+        startDate: lastHourStart.toDate(),
+        endDate: lastHourEnd.toDate(),
+        groupField: "userId",
+        limit: 50,
+        loginUserObjId,
+      }),
+      hostObjId
+        ? History.aggregate([
+            {
+              $match: {
+                type: 1,
+                otherUserId: hostObjId,
+                createdAt: { $gte: thisHourStart.toDate(), $lt: thisHourEnd.toDate() },
+              },
+            },
+            { $group: { _id: null, totalCoins: { $sum: "$coin" }, giftCount: { $sum: 1 } } },
+          ])
+        : Promise.resolve([]),
+      loginUserObjId
+        ? User.findById(loginUserObjId).select("name userName image isVerified isProfileImageBanned uniqueId").lean()
+        : Promise.resolve(null),
+    ]);
+
+    const top1Talent = lastHourTalent.list[0] || thisHourTalent.list[0] || null;
+    const top1User = lastHourUser.list[0] || thisHourUser.list[0] || null;
+    const hostHourStars = hostThisHourAgg?.[0]?.totalCoins || 0;
+
+    return res.status(200).json({
+      status: true,
+      message: "Hour Star Board retrieved successfully.",
+      data: {
+        thisHourLabel: `${thisHourStart.format("HH:mm")}-${thisHourEnd.format("HH:mm")}`,
+        lastHourLabel: `${lastHourStart.format("HH:mm")}-${lastHourEnd.format("HH:mm")}`,
+        secondsRemaining,
+        hostHourStars,
+        top1Talent,
+        top1User,
+        top1LikeCount: (top1Talent?.giftCount || 0) + (top1User?.giftCount || 0),
+        thisHourTalentList: thisHourTalent.list,
+        thisHourUserList: thisHourUser.list,
+        lastHourTalentList: lastHourTalent.list,
+        lastHourUserList: lastHourUser.list,
+        myUser: {
+          userId: loginUserDoc?._id?.toString() || loginUserIdStr,
+          name: loginUserDoc?.name || loginUserDoc?.userName || "You",
+          userName: loginUserDoc?.userName || "",
+          image: loginUserDoc?.image || "",
+          isVerified: loginUserDoc?.isVerified || false,
+          isProfileImageBanned: loginUserDoc?.isProfileImageBanned || false,
+          thisHourTalentRank: thisHourTalent.myRank,
+          thisHourTalentCoins: thisHourTalent.myCoins,
+          thisHourUserRank: thisHourUser.myRank,
+          thisHourUserCoins: thisHourUser.myCoins,
+          lastHourTalentRank: lastHourTalent.myRank,
+          lastHourTalentCoins: lastHourTalent.myCoins,
+          lastHourUserRank: lastHourUser.myRank,
+          lastHourUserCoins: lastHourUser.myCoins,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("fetchHourStarBoard error:", error);
     return res.status(500).json({ status: false, message: "Internal server error.", error: error.message });
   }
 };

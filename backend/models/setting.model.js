@@ -107,6 +107,10 @@ const settingSchema = new mongoose.Schema(
     appleAppSiteAssociation: { type: mongoose.Schema.Types.Mixed, default: {} },
 
     websiteUrl: { type: String, default: "" },
+
+    // Admin-configurable User ID series
+    uniqueIdPrefix: { type: String, default: "" },
+    uniqueIdLength: { type: Number, default: 8 },
   },
   {
     timestamps: true,

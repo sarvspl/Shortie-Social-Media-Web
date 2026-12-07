@@ -12,6 +12,7 @@ const liveUserSchema = new mongoose.Schema(
     isVerified: { type: Boolean, default: false },
 
     view: { type: Number, default: 0 },
+    isAudioLive: { type: Boolean, default: false },
 
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     liveHistoryId: { type: mongoose.Schema.Types.ObjectId, ref: "LiveHistory" },
