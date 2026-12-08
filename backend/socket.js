@@ -2258,6 +2258,75 @@ io.on("connection", async (socket) => {
       }
     });
 
+    socket.on("kickFromLiveRoom", async (data) => {
+      try {
+        const parseData = typeof data === "string" ? JSON.parse(data) : data;
+        const liveHistoryId = parseData?.liveHistoryId?.toString().trim();
+        const targetUserId = parseData?.targetUserId?.toString().trim();
+        const hostUserId = parseData?.hostUserId?.toString().trim();
+        if (!liveHistoryId || !targetUserId || !hostUserId) return;
+
+        const [liveUser, liveHistoryDoc] = await Promise.all([
+          LiveUser.findOne({ liveHistoryId }),
+          LiveHistory.findById(liveHistoryId).select("userId totalUser").lean().catch(() => null),
+        ]);
+
+        const actualHostId = (liveUser?.userId || liveHistoryDoc?.userId || "").toString();
+        if (!actualHostId || actualHostId !== hostUserId || targetUserId === actualHostId) {
+          return;
+        }
+
+        if (liveCoHostParticipants.has(liveHistoryId)) {
+          const roomParticipants = liveCoHostParticipants.get(liveHistoryId);
+          roomParticipants.delete(targetUserId);
+          const participantList = Array.from(roomParticipants.values());
+          io.in(liveHistoryId).emit("participantsUpdated", participantList);
+          io.in("globalRoom:" + actualHostId).emit("participantsUpdated", participantList);
+          if (participantList.length === 0 && liveUser?._id) {
+            LiveUser.findByIdAndUpdate(liveUser._id, { $set: { liveType: 1 } }).catch(() => null);
+          }
+        }
+
+        if (liveCoHostRequests.has(liveHistoryId)) {
+          const reqs = liveCoHostRequests.get(liveHistoryId);
+          if (reqs.has(targetUserId)) {
+            reqs.delete(targetUserId);
+            io.in(liveHistoryId).emit("requestedUpdated", Array.from(reqs.values()));
+          }
+        }
+
+        await LiveView.deleteMany({ userId: targetUserId, liveHistoryId }).catch(() => null);
+
+        const rawRemaining = await LiveView.find({ liveHistoryId }).lean();
+        const remMap = new Map();
+        rawRemaining.forEach((v) => {
+          const uid = (v?.userId || v?._id || "").toString();
+          if (uid && uid !== actualHostId && !remMap.has(uid)) remMap.set(uid, v);
+        });
+        const remainingViewers = Array.from(remMap.values());
+        const storedCount = Math.max(
+          remainingViewers.length,
+          liveHistoryDoc?.totalUser || 0,
+          liveUser?.view || 0,
+          getRoomJoinedViewerCount(liveHistoryId)
+        );
+
+        const kickPayload = {
+          liveHistoryId,
+          targetUserId,
+          hostUserId: actualHostId,
+        };
+        io.in("globalRoom:" + targetUserId).emit("kickedFromLiveRoom", kickPayload);
+        io.in(liveHistoryId).emit("kickedFromLiveRoom", kickPayload);
+        io.in(liveHistoryId).emit("listLiveViewers", remainingViewers);
+        io.in(liveHistoryId).emit("lessView", storedCount);
+        io.in("globalRoom:" + actualHostId).emit("listLiveViewers", remainingViewers);
+        io.in("globalRoom:" + actualHostId).emit("lessView", storedCount);
+      } catch (err) {
+        console.error("Error in kickFromLiveRoom socket event:", err);
+      }
+    });
+
     socket.on("updateMuteStatus", async (data) => {
       try {
         const parseData = typeof data === "string" ? JSON.parse(data) : data;
