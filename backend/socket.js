@@ -28,6 +28,24 @@ const { generateHistoryUniqueId } = require("./util/generateHistoryUniqueId");
 // In-memory maps for multi-live co-host requests and participants
 const liveCoHostRequests = new Map(); // liveHistoryId -> Map(userId -> requestData)
 const liveCoHostParticipants = new Map(); // liveHistoryId -> Map(userId -> participantData)
+const liveRoomJoinedViewers = new Map(); // liveHistoryId -> Set(userId)
+
+function recordRoomJoinedViewer(roomId, viewerId) {
+  const rid = (roomId || "").toString();
+  const uid = (viewerId || "").toString();
+  if (!rid || !uid) return 0;
+  if (!liveRoomJoinedViewers.has(rid)) {
+    liveRoomJoinedViewers.set(rid, new Set());
+  }
+  const set = liveRoomJoinedViewers.get(rid);
+  set.add(uid);
+  return set.size;
+}
+
+function getRoomJoinedViewerCount(roomId) {
+  const rid = (roomId || "").toString();
+  return rid && liveRoomJoinedViewers.has(rid) ? liveRoomJoinedViewers.get(rid).size : 0;
+}
 
 io.on("connection", async (socket) => {
   console.log("Socket Connection done Client ID: ", socket.id);
@@ -285,6 +303,7 @@ io.on("connection", async (socket) => {
             ]);
             const hostUidStr = (liveUserDoc?.userId || liveHistDoc?.userId || "").toString();
             if (hostUidStr !== viewerIdStr) {
+              recordRoomJoinedViewer(roomStr, viewerIdStr);
               const userDoc = await User.findById(viewerIdStr).select("name userName image").lean();
               if (userDoc) {
                 await LiveView.findOneAndUpdate(
@@ -310,10 +329,15 @@ io.on("connection", async (socket) => {
                 uniqueViewMapNow.set(uid, v);
               }
             });
-            const viewCountNow = uniqueViewMapNow.size;
+            const viewCountNow = Math.max(
+              uniqueViewMapNow.size,
+              getRoomJoinedViewerCount(roomStr),
+              liveHistDoc?.totalUser || 0,
+              liveUserDoc?.view || 0
+            );
             await Promise.all([
               LiveHistory.updateOne({ _id: roomStr }, { $max: { totalUser: viewCountNow } }).catch(() => null),
-              LiveUser.updateOne({ liveHistoryId: roomStr }, { $set: { view: viewCountNow } }).catch(() => null),
+              LiveUser.updateOne({ liveHistoryId: roomStr }, { $max: { view: viewCountNow } }).catch(() => null),
             ]);
             io.emit("liveUserViewUpdate", {
               liveHistoryId: roomStr,
@@ -519,7 +543,7 @@ io.on("connection", async (socket) => {
           } catch (_) {}
         }
         socket.emit("listLiveViewers", viewers);
-        socket.emit("addView", totalCount);
+        socket.emit("addView", Math.max(totalCount, liveUserInfo.view || 0, getRoomJoinedViewerCount(liveUserInfo.liveHistoryId)));
       }
     } catch (err) {
       console.error("Error in getLiveHostInfo:", err);
@@ -582,6 +606,7 @@ io.on("connection", async (socket) => {
       const isHostViewingSelf = hostUserIdStr && dataOfaddView.userId && hostUserIdStr === dataOfaddView.userId.toString();
 
       if (user && !isHostViewingSelf && dataOfaddView.userId) {
+        recordRoomJoinedViewer(liveHistoryIdStr, dataOfaddView.userId.toString());
         await LiveView.findOneAndUpdate(
           { userId: dataOfaddView.userId, liveHistoryId: dataOfaddView.liveHistoryId },
           {
@@ -637,8 +662,13 @@ io.on("connection", async (socket) => {
         }
       }
 
-      const activeViewerCount = totalViewerCount;
-      const persistedTotal = Math.max(totalViewerCount, liveHistoryDoc?.totalUser || 0, oppHistoryTotal);
+      const activeViewerCount = Math.max(
+        totalViewerCount,
+        getRoomJoinedViewerCount(liveHistoryIdStr),
+        liveHistoryDoc?.totalUser || 0,
+        oppHistoryTotal
+      );
+      const persistedTotal = activeViewerCount;
 
       socket.emit("addView", activeViewerCount);
       socket.emit("listLiveViewers", combinedViewers);
@@ -773,6 +803,7 @@ io.on("connection", async (socket) => {
       let combinedViewers = Array.from(lessUniqueMap.values());
       let totalCount = combinedViewers.length;
       let oppRoom = null;
+      let oppHistoryTotalLess = 0;
 
       if (liveUser?.isPkMode && liveUser?.pkConfig) {
         oppRoom = liveUser.pkConfig.host1LiveId?.toString() === liveHistoryIdStr
@@ -782,7 +813,11 @@ io.on("connection", async (socket) => {
           ? liveUser.pkConfig.host2Id
           : liveUser.pkConfig.host1Id)?.toString() || "";
         if (oppRoom) {
-          const oppView = await LiveView.find({ liveHistoryId: oppRoom }).lean();
+          const [oppView, oppHistDoc] = await Promise.all([
+            LiveView.find({ liveHistoryId: oppRoom }).lean(),
+            LiveHistory.findById(oppRoom).select("totalUser").lean().catch(() => null),
+          ]);
+          oppHistoryTotalLess = oppHistDoc?.totalUser || 0;
           const mergedMap = new Map(lessUniqueMap);
           oppView.forEach((v) => {
             const uid = (v?.userId || v?._id || "").toString();
@@ -790,22 +825,30 @@ io.on("connection", async (socket) => {
           });
           combinedViewers = Array.from(mergedMap.values());
           totalCount = combinedViewers.length;
-          io.in(oppRoom).emit("lessView", totalCount);
-          io.in(oppRoom).emit("listLiveViewers", combinedViewers);
         }
       }
 
-      console.log("liveView in lessView:  ", totalCount);
+      const historyDocLess = await LiveHistory.findById(dataOflessView.liveHistoryId).select("totalUser").lean().catch(() => null);
+      const storedLessCount = Math.max(
+        totalCount,
+        historyDocLess?.totalUser || 0,
+        oppHistoryTotalLess,
+        getRoomJoinedViewerCount(liveHistoryIdStr),
+        oppRoom ? getRoomJoinedViewerCount(oppRoom) : 0
+      );
+      console.log("liveView in lessView (active / stored):  ", totalCount, storedLessCount);
 
       if (liveUser) {
-        liveUser.view = totalCount;
+        liveUser.view = Math.max(liveUser.view || 0, storedLessCount);
         await liveUser.save();
       }
       if (oppRoom) {
-        await LiveUser.updateOne({ liveHistoryId: oppRoom }, { $set: { view: totalCount } }).catch(() => null);
+        io.in(oppRoom).emit("lessView", storedLessCount);
+        io.in(oppRoom).emit("listLiveViewers", combinedViewers);
+        await LiveUser.updateOne({ liveHistoryId: oppRoom }, { $max: { view: storedLessCount } }).catch(() => null);
       }
 
-      io.in(liveHistoryIdStr).emit("lessView", totalCount);
+      io.in(liveHistoryIdStr).emit("lessView", storedLessCount);
       io.in(liveHistoryIdStr).emit("listLiveViewers", combinedViewers);
 
       const targetHostIds = [
@@ -814,14 +857,14 @@ io.on("connection", async (socket) => {
         liveUser?.pkConfig?.host2Id,
       ].filter(Boolean);
       [...new Set(targetHostIds.map((h) => h.toString()))].forEach((hId) => {
-        io.in("globalRoom:" + hId).emit("lessView", totalCount);
+        io.in("globalRoom:" + hId).emit("lessView", storedLessCount);
         io.in("globalRoom:" + hId).emit("listLiveViewers", combinedViewers);
       });
       io.emit("liveUserViewUpdate", {
         liveHistoryId: liveHistoryIdStr,
         userId: (liveUser?.userId || liveHistoryDoc?.userId || "").toString(),
         host2Id: liveUser?.pkConfig?.host2Id?.toString() || "",
-        view: totalCount,
+        view: storedLessCount,
       });
     } catch (err) {
       console.error("Error in lessView:", err);
@@ -878,8 +921,10 @@ io.on("connection", async (socket) => {
       }
 
       socket.emit("listLiveViewers", viewers);
-      socket.emit("addView", totalCount);
-      console.log(`[getLiveViewers] Sent ${viewers.length} viewers (totalCount: ${totalCount}) to socket ${socket.id}`);
+      const historyDocGet = await LiveHistory.findById(roomStr).select("totalUser").lean().catch(() => null);
+      const storedGetCount = Math.max(totalCount, historyDocGet?.totalUser || 0, getRoomJoinedViewerCount(roomStr));
+      socket.emit("addView", storedGetCount);
+      console.log(`[getLiveViewers] Sent ${viewers.length} active viewers (storedCount: ${storedGetCount}) to socket ${socket.id}`);
     } catch (err) {
       console.error("[getLiveViewers] error:", err);
     }
@@ -2280,6 +2325,7 @@ io.on("connection", async (socket) => {
       io.in(liveHistoryIdStr).emit("endLive", data);
       liveCoHostRequests.delete(liveHistoryIdStr);
       liveCoHostParticipants.delete(liveHistoryIdStr);
+      liveRoomJoinedViewers.delete(liveHistoryIdStr);
     }
 
     try {
@@ -2385,9 +2431,10 @@ io.on("connection", async (socket) => {
                   if (uid && uid !== hostIdStr && !remMap.has(uid)) remMap.set(uid, v);
                 });
                 const remainingViewers = Array.from(remMap.values());
-                const updatedViewCount = remainingViewers.length;
+                const activeCount = remainingViewers.length;
+                const updatedViewCount = Math.max(activeCount, hostHistory?.totalUser || 0, getRoomJoinedViewerCount(liveHistoryId));
 
-                await LiveUser.updateOne({ liveHistoryId }, { $set: { view: updatedViewCount } });
+                await LiveUser.updateOne({ liveHistoryId }, { $max: { view: updatedViewCount } });
 
                 io.in(liveHistoryId.toString()).emit("lessView", updatedViewCount);
                 io.in(liveHistoryId.toString()).emit("listLiveViewers", remainingViewers);

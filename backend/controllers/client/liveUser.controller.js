@@ -457,16 +457,17 @@ exports.getliveUserList = async (req, res) => {
                 $cond: [
                   { $eq: ["$isLive", true] },
                   {
-                    $cond: [
-                      { $eq: ["$liveUser.isPkMode", true] },
+                    $max: [
+                      { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
+                      { $ifNull: ["$liveUser.view", 0] },
+                      { $ifNull: ["$liveHistory.totalUser", 0] },
                       {
-                        $max: [
-                          { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
-                          { $ifNull: ["$liveUser.view", 0] },
+                        $cond: [
+                          { $eq: ["$liveUser.isPkMode", true] },
                           { $ifNull: ["$oppLiveUser.view", 0] },
+                          0,
                         ],
                       },
-                      { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
                     ],
                   },
                   0,
@@ -663,16 +664,17 @@ exports.getliveUserList = async (req, res) => {
               $cond: [
                 { $eq: ["$isLive", true] },
                 {
-                  $cond: [
-                    { $eq: ["$liveUser.isPkMode", true] },
+                  $max: [
+                    { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
+                    { $ifNull: ["$liveUser.view", 0] },
+                    { $ifNull: ["$liveHistory.totalUser", 0] },
                     {
-                      $max: [
-                        { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
-                        { $ifNull: ["$liveUser.view", 0] },
+                      $cond: [
+                        { $eq: ["$liveUser.isPkMode", true] },
                         { $ifNull: ["$oppLiveUser.view", 0] },
+                        0,
                       ],
                     },
-                    { $size: { $setUnion: [{ $ifNull: ["$activeLiveViews.userId", []] }, []] } },
                   ],
                 },
                 0,
