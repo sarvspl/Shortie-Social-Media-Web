@@ -4,7 +4,7 @@ import Input from "@/extra/Input";
 import Selector from "@/extra/Selector";
 import { closeDialog } from "@/store/dialogSlice";
 import { RootStore, useAppDispatch } from "@/store/store";
-import { updateFakeUser } from "@/store/userSlice";
+import { getUserProfile, updateFakeUser, updateUserUniqueId } from "@/store/userSlice";
 import { useRouter } from "next/router";
 import React, { useEffect, useState } from "react";
 import { useSelector } from "react-redux";
@@ -63,6 +63,8 @@ export default function UserProfile(props) {
     dialogueData ? dialogueData?.image : ""
   );
   const [age, setAge] = useState<string>("");
+  const [uniqueIdInput, setUniqueIdInput] = useState<string>("");
+  const [idPrefixInput, setIdPrefixInput] = useState<string>("");
   const [originalData, setOriginalData] = useState<any>(null);
 
   const id = router.query.id;
@@ -89,6 +91,7 @@ export default function UserProfile(props) {
       setIpAddress(postData?.ipAddress);
       setBio(postData?.bio);
       setMobileNumber(postData?.mobileNumber);
+      setUniqueIdInput(postData?.uniqueId || "");
       // setCountry(postData?.country);
       setImagePath(postData?.image ? postData?.image : "/images/1.jpg");
       const selectedCountry = countryData.find(
@@ -574,6 +577,73 @@ export default function UserProfile(props) {
                     readOnly
                     disabled={true}
                   />
+                </div>
+
+                <div className="col-12 col-sm-12 col-md-6 col-lg-6 mt-3">
+                  <Input
+                    label={"Unique ID (Editable by Admin)"}
+                    name={"uniqueId"}
+                    value={uniqueIdInput}
+                    placeholder={"Enter 4-12 digit Unique ID"}
+                    onChange={(e) => {
+                      setUniqueIdInput(e.target.value.replace(/\D/g, "").slice(0, 12));
+                    }}
+                  />
+                  <div className="d-flex align-items-center gap-2 mt-2">
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      style={{ maxWidth: "150px" }}
+                      placeholder="Series prefix (e.g. 7664)"
+                      value={idPrefixInput}
+                      onChange={(e) => setIdPrefixInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    />
+                    <Button
+                      newClass={"submit-btn"}
+                      btnName={"Save ID"}
+                      type={"button"}
+                      onClick={async () => {
+                        if (!canEdit) return permissionError();
+                        const res: any = await dispatch(
+                          updateUserUniqueId({
+                            userId: String(postData?._id || id),
+                            uniqueId: uniqueIdInput || undefined,
+                            prefix: !uniqueIdInput ? idPrefixInput : undefined,
+                          })
+                        );
+                        if (res?.payload?.data?.status) {
+                          const updatedId = res.payload.data?.data?.uniqueId;
+                          if (updatedId) setUniqueIdInput(updatedId);
+                          setToast("success", res.payload.data?.message || "Unique ID updated!");
+                          dispatch(getUserProfile({ id: String(postData?._id || id) }));
+                        } else {
+                          setToast("error", res?.payload?.data?.message || "Failed to update Unique ID");
+                        }
+                      }}
+                    />
+                    <Button
+                      newClass={"submit-btn"}
+                      btnName={"Generate Series"}
+                      type={"button"}
+                      onClick={async () => {
+                        if (!canEdit) return permissionError();
+                        const res: any = await dispatch(
+                          updateUserUniqueId({
+                            userId: String(postData?._id || id),
+                            prefix: idPrefixInput,
+                          })
+                        );
+                        if (res?.payload?.data?.status) {
+                          const updatedId = res.payload.data?.data?.uniqueId;
+                          if (updatedId) setUniqueIdInput(updatedId);
+                          setToast("success", `Generated ID: ${updatedId}`);
+                          dispatch(getUserProfile({ id: String(postData?._id || id) }));
+                        } else {
+                          setToast("error", res?.payload?.data?.message || "Failed to generate ID");
+                        }
+                      }}
+                    />
+                  </div>
                 </div>
                 {/* )}  */}
               </div>

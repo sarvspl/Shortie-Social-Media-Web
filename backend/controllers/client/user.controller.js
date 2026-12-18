@@ -618,6 +618,13 @@ exports.getUserProfile = async (req, res, next) => {
     const hourStars = hourStarAgg?.[0]?.totalCoins || 0;
     const isVipActive = Boolean(user.isVip && (!user.vipExpiry || new Date(user.vipExpiry) > new Date()));
     const level = 1 + Math.floor(Math.sqrt((Number(user.receivedCoin || 0) + Number(user.purchasedCoin || 0)) / 500));
+    const isHostInAgency = await User.exists({ hostList: user._id });
+    const isAgencyMember = Boolean(
+      (user?.agentRole && String(user.agentRole).trim() !== "") ||
+      (user?.agencyCode && String(user.agencyCode).trim() !== "") ||
+      (user?.invitedByAgencyCode && String(user.invitedByAgencyCode).trim() !== "") ||
+      isHostInAgency
+    );
 
     const userProfileData = {
       user: {
@@ -646,6 +653,8 @@ exports.getUserProfile = async (req, res, next) => {
         totalLiveHosted: totalLiveHosted || 0,
         agentRole: user?.agentRole || "",
         agencyCode: user?.agencyCode || "",
+        invitedByAgencyCode: user?.invitedByAgencyCode || "",
+        isAgencyMember,
       },
       totalFollowers,
       totalFollowing,

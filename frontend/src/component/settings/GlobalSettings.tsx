@@ -54,6 +54,8 @@ interface SettingsState {
   iosVersion: string;
   androidAppLink: string;
   iosAppLink: string;
+  uniqueIdPrefix: string;
+  uniqueIdLength: string;
 
   pkEndTime: string;
   shortsDuration: string;
@@ -107,6 +109,8 @@ const GlobalSettings = () => {
     iosVersion: "",
     androidAppLink: "",
     iosAppLink: "",
+    uniqueIdPrefix: "",
+    uniqueIdLength: "8",
 
     pkEndTime: "10",
     shortsDuration: "15",
@@ -168,6 +172,8 @@ const GlobalSettings = () => {
         iosVersion: settingData?.iosAppVersion || "",
         androidAppLink: settingData?.androidAppLink || "",
         iosAppLink: settingData?.iosAppLink || "",
+        uniqueIdPrefix: settingData?.uniqueIdPrefix || "",
+        uniqueIdLength: String(settingData?.uniqueIdLength || 8),
         pkEndTime: settingData?.pkEndTime || "10",
         shortsDuration: settingData?.durationOfShorts || "15",
         waterMark: settingData?.isWatermarkOn ? "active" : "inactive",
@@ -250,6 +256,8 @@ const GlobalSettings = () => {
     if (settings.iosVersion !== initialValues.iosVersion) changedData.iosAppVersion = settings.iosVersion;
     if (settings.androidAppLink !== initialValues.androidAppLink) changedData.androidAppLink = settings.androidAppLink;
     if (settings.iosAppLink !== initialValues.iosAppLink) changedData.iosAppLink = settings.iosAppLink;
+    if (settings.uniqueIdPrefix !== initialValues.uniqueIdPrefix) changedData.uniqueIdPrefix = settings.uniqueIdPrefix;
+    if (settings.uniqueIdLength !== initialValues.uniqueIdLength) changedData.uniqueIdLength = settings.uniqueIdLength;
     if (settings.pkEndTime !== initialValues.pkEndTime) changedData.pkEndTime = settings.pkEndTime;
     if (settings.shortsDuration !== initialValues.shortsDuration) changedData.durationOfShorts = settings.shortsDuration;
     if (settings.loginBonus !== initialValues.loginBonus) changedData.loginBonus = settings.loginBonus;
@@ -445,6 +453,34 @@ const GlobalSettings = () => {
               placeholder={"https://yourdomain.com"}
               onChange={(e) =>
                 setSettings({ ...settings, websiteUrl: e.target.value })
+              }
+            />
+          </div>
+
+          <div className="col-12 col-md-6">
+            <FormField
+              label="User ID Series Prefix (e.g. 1600, 7664)"
+              name="uniqueIdPrefix"
+              value={settings.uniqueIdPrefix}
+              placeholder="e.g. 1600 (leave blank for random)"
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  uniqueIdPrefix: e.target.value.replace(/\D/g, "").slice(0, 6),
+                })
+              }
+            />
+          </div>
+
+          <div className="col-12 col-md-6">
+            <FormField
+              label="User ID Total Length (6-12 digits)"
+              name="uniqueIdLength"
+              type="number"
+              value={settings.uniqueIdLength}
+              placeholder="8"
+              onChange={(e) =>
+                setSettings({ ...settings, uniqueIdLength: e.target.value })
               }
             />
           </div>

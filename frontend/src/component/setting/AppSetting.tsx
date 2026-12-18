@@ -137,6 +137,8 @@ const AppSetting = () => {
   const [iosAppVersion, setIosAppVersion] = useState("");
   const [androidAppLink, setAndroidAppLink] = useState("");
   const [iosAppLink, setIosAppLink] = useState("");
+  const [uniqueIdPrefix, setUniqueIdPrefix] = useState("");
+  const [uniqueIdLength, setUniqueIdLength] = useState("8");
 
   const [initialValues, setInitialValues] = useState({});
 
@@ -240,6 +242,8 @@ const AppSetting = () => {
     setIosAppVersion(settingData?.iosAppVersion);
     setAndroidAppLink(settingData?.androidAppLink);
     setIosAppLink(settingData?.iosAppLink);
+    setUniqueIdPrefix(settingData?.uniqueIdPrefix || "");
+    setUniqueIdLength(String(settingData?.uniqueIdLength || 8));
 
     setInitialValues({
       privacyPolicyLink: settingData?.privacyPolicyLink,
@@ -269,6 +273,8 @@ const AppSetting = () => {
       iosAppVersion: settingData?.iosAppVersion,
       androidAppLink: settingData?.androidAppLink,
       iosAppLink: settingData?.iosAppLink,
+      uniqueIdPrefix: settingData?.uniqueIdPrefix || "",
+      uniqueIdLength: String(settingData?.uniqueIdLength || 8),
     });
   }, [settingData]);
 
@@ -305,6 +311,8 @@ const AppSetting = () => {
       iosAppVersion,
       androidAppLink,
       iosAppLink,
+      uniqueIdPrefix,
+      uniqueIdLength,
     };
 
     const changedData: any = {};
@@ -603,6 +611,31 @@ const AppSetting = () => {
                           placeholder="IOS App Link"
                           onChange={(e) => {
                             setIosAppLink(e.target.value);
+                          }}
+                        />
+                      </div>
+
+                      <div className="col-6 withdrawal-input border-setting">
+                        <Input
+                          label={"User ID Series Prefix (e.g. 1600, 7664)"}
+                          name={"uniqueIdPrefix"}
+                          value={uniqueIdPrefix || ""}
+                          type={"text"}
+                          placeholder="e.g. 1600 (leave blank for random)"
+                          onChange={(e) => {
+                            setUniqueIdPrefix(e.target.value.replace(/\D/g, "").slice(0, 6));
+                          }}
+                        />
+                      </div>
+                      <div className="col-6 withdrawal-input">
+                        <Input
+                          label={"User ID Total Length (6-12 digits)"}
+                          name={"uniqueIdLength"}
+                          value={uniqueIdLength || "8"}
+                          type={"number"}
+                          placeholder="8"
+                          onChange={(e) => {
+                            setUniqueIdLength(e.target.value);
                           }}
                         />
                       </div>

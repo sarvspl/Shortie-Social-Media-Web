@@ -29,6 +29,7 @@ const { generateHistoryUniqueId } = require("./util/generateHistoryUniqueId");
 const liveCoHostRequests = new Map(); // liveHistoryId -> Map(userId -> requestData)
 const liveCoHostParticipants = new Map(); // liveHistoryId -> Map(userId -> participantData)
 const liveRoomJoinedViewers = new Map(); // liveHistoryId -> Set(userId)
+const liveRoomMuteState = new Map(); // liveHistoryId -> Map(userId -> boolean)
 
 function recordRoomJoinedViewer(roomId, viewerId) {
   const rid = (roomId || "").toString();
@@ -394,6 +395,10 @@ io.on("connection", async (socket) => {
         });
         const viewers = Array.from(dedupMap.values());
         socket.emit("listLiveViewers", viewers);
+        const roomIdKey = liveUserInfo.liveHistoryId.toString();
+        if (liveRoomMuteState.has(roomIdKey)) {
+          socket.emit("roomMuteState", Object.fromEntries(liveRoomMuteState.get(roomIdKey).entries()));
+        }
         socket.emit("addView", viewers.length);
       } catch (_) {}
     }
@@ -543,6 +548,10 @@ io.on("connection", async (socket) => {
           } catch (_) {}
         }
         socket.emit("listLiveViewers", viewers);
+        const roomIdKey = liveUserInfo.liveHistoryId.toString();
+        if (liveRoomMuteState.has(roomIdKey)) {
+          socket.emit("roomMuteState", Object.fromEntries(liveRoomMuteState.get(roomIdKey).entries()));
+        }
         socket.emit("addView", Math.max(totalCount, liveUserInfo.view || 0, getRoomJoinedViewerCount(liveUserInfo.liveHistoryId)));
       }
     } catch (err) {
@@ -730,6 +739,9 @@ io.on("connection", async (socket) => {
         );
       }
       await Promise.all(updatePromises);
+      if (liveRoomMuteState.has(liveHistoryIdStr)) {
+        socket.emit("roomMuteState", Object.fromEntries(liveRoomMuteState.get(liveHistoryIdStr).entries()));
+      }
 
       const roomSockets = await io.in(liveHistoryIdStr).fetchSockets();
       console.log("liveHistoryId sockets in addView:  ", roomSockets?.length, "viewers:", totalViewerCount);
@@ -2332,6 +2344,18 @@ io.on("connection", async (socket) => {
         const parseData = typeof data === "string" ? JSON.parse(data) : data;
         const liveHistoryId = parseData?.liveHistoryId?.toString();
         const targetUserId = parseData?.userId?.toString();
+        if (liveHistoryId && targetUserId) {
+          if (!liveRoomMuteState.has(liveHistoryId)) {
+            liveRoomMuteState.set(liveHistoryId, new Map());
+          }
+          const isMuteBool = Boolean(parseData?.isMute);
+          liveRoomMuteState.get(liveHistoryId).set(targetUserId, isMuteBool);
+          io.in(liveHistoryId).emit("updateMuteStatus", {
+            liveHistoryId,
+            userId: targetUserId,
+            isMute: isMuteBool,
+          });
+        }
         if (liveHistoryId && liveCoHostParticipants.has(liveHistoryId)) {
           const p = liveCoHostParticipants.get(liveHistoryId).get(targetUserId);
           if (p) p.isMute = parseData.isMute;
@@ -2395,6 +2419,7 @@ io.on("connection", async (socket) => {
       liveCoHostRequests.delete(liveHistoryIdStr);
       liveCoHostParticipants.delete(liveHistoryIdStr);
       liveRoomJoinedViewers.delete(liveHistoryIdStr);
+      liveRoomMuteState.delete(liveHistoryIdStr);
     }
 
     try {

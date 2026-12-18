@@ -141,6 +141,13 @@ export const manageUserCoin = createAsyncThunk(
   }
 );
 
+export const updateUserUniqueId = createAsyncThunk(
+  "admin/user/updateUserUniqueId",
+  async (payload: { userId: string; uniqueId?: string; prefix?: string }) => {
+    return axios.patch(`admin/user/updateUserUniqueId`, payload);
+  }
+);
+
 const userSlice = createSlice({
   name: "user",
   initialState,
