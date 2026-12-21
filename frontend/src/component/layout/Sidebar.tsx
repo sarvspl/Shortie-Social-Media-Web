@@ -170,6 +170,13 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
     },
 
     {
+      name: "Task & Inaam Ghar",
+      path: "/dailyTask",
+      permission: "Gift",
+      onClick: handleCloseFunction,
+      navIcon: <IconCards />,
+    },
+    {
       name: "Reaction",
       path: "/reactions",
       navIcon: <IconMoodTongueWink2 />,
@@ -181,7 +188,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconHash />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const userList = [
     {
@@ -198,7 +205,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconUserScan />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const languageList = [
     {
@@ -207,7 +214,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconLanguage />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const financeList = [
     // {
@@ -222,7 +229,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconUserQuestion />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const reportList = [
     {
@@ -237,7 +244,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconReport />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const packageList = [
     {
@@ -253,7 +260,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconHistory />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const socialList = [
     {
@@ -288,7 +295,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconLivePhoto />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const staffArray = [
     {
@@ -303,7 +310,7 @@ const Sidebar = ({ children }: { children: React.ReactNode }) => {
       navIcon: <IconUserShield className="cursorPointer" />,
       onClick: handleCloseFunction,
     },
-  ].filter((item: any) => can(item.name, "List"));
+  ].filter((item: any) => can(item.permission || item.name, "List"));
 
   const [totalPage, setTotalPage] = useState(20);
 

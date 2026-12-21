@@ -63,10 +63,10 @@ const resolveGiftMeta = (gift) => {
   }
 
   let resolvedCategory = typeof gift.category === "string" ? gift.category.trim() : "";
-  if (!resolvedCategory) {
-    if (coin < 10) resolvedCategory = "Lucky";
-    else if (coin < 500) resolvedCategory = "Popular";
-    else resolvedCategory = "Luxury";
+  if (!resolvedCategory || resolvedCategory.toLowerCase() === "lucky") {
+    if (Number(gift.type) === 3) resolvedCategory = "3D";
+    else if (coin >= 500) resolvedCategory = "Luxury";
+    else resolvedCategory = "Popular";
   }
 
   return {

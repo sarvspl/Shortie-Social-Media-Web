@@ -3,7 +3,7 @@ const Banner = require("../../models/banner.model");
 //get banner
 exports.getBanner = async (req, res) => {
   try {
-    const banner = await Banner.find({ isActive: true }).sort({ createdAt: -1 }).lean();
+    const banner = await Banner.find({ isActive: true }).sort({ createdAt: -1 }).limit(8).lean();
 
     return res.status(200).json({ status: true, message: "Retrive banner.", data: banner });
   } catch (error) {

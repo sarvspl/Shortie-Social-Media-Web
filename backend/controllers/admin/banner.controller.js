@@ -52,6 +52,15 @@ exports.createBanner = async (req, res) => {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details!" });
     }
 
+    const totalCount = await Banner.countDocuments();
+    if (totalCount >= 8) {
+      await deleteFromStorage(req.body.image);
+      return res.status(200).json({
+        status: false,
+        message: "Maximum 8 banners can be uploaded. Please delete or edit an existing banner.",
+      });
+    }
+
     const banner = new Banner();
     banner.image = req.body.image ? req.body.image : banner.image;
     await banner.save();

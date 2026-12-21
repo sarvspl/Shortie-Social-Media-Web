@@ -48,6 +48,7 @@ const AddSvgaDialogue = () => {
   const [mongoId, setMongoId] = useState<string>("");
   const [image, setImage] = useState<File | null>(null);
   const [name, setName] = useState<string>("");
+  const [category, setCategory] = useState<string>("3D");
   const [isSubmit, setIsSubmit] = useState<boolean>(true);
   const [coin, setCoin] = useState<string>("");
   const [images, setImages] = useState<any>([]);
@@ -66,6 +67,8 @@ const AddSvgaDialogue = () => {
 
   useEffect(() => {
     if (!dialogueData) {
+      setName("");
+      setCategory("3D");
       setIsSubmit(true);
       setIsSvga(false);
       setOriginalData(null);
@@ -74,9 +77,12 @@ const AddSvgaDialogue = () => {
 
   useEffect(() => {
     if (dialogueData && dialogueData.giftData) {
-      const { _id, name, coin, image, svgaImage } = dialogueData.giftData;
+      const { _id, name, category, coin, image, svgaImage } = dialogueData.giftData;
+      const cleanCat = category && String(category).toLowerCase() !== "lucky" ? category : "";
+      const defaultCat = cleanCat || (Number(coin || 0) >= 500 ? "Luxury" : "3D");
       setMongoId(_id);
       setName(name || "");
+      setCategory(defaultCat);
       setCoin(coin || "");
       setImagePath(image || null);
       setIsNewFileSelected(false);
@@ -86,6 +92,8 @@ const AddSvgaDialogue = () => {
       setIsSvga(isSvgaFile);
 
       setOriginalData({
+        name: name || "",
+        category: defaultCat,
         coin: coin || "",
         image: image || null,
         svgaImage: svgaImage || null,
@@ -295,9 +303,11 @@ const AddSvgaDialogue = () => {
 
     if (mongoId) {
       const isCoinChanged = String(coin).trim() !== String(originalData?.coin || "").trim();
+      const isNameChanged = String(name).trim() !== String(originalData?.name || "").trim();
+      const isCategoryChanged = String(category).trim() !== String(originalData?.category || "").trim();
       const isImageChanged = isNewFileSelected;
 
-      if (!isCoinChanged && !isImageChanged) {
+      if (!isCoinChanged && !isNameChanged && !isCategoryChanged && !isImageChanged) {
         setToast("info", "No changes made");
         return dispatch(closeDialog());
       }
@@ -305,6 +315,12 @@ const AddSvgaDialogue = () => {
       const payloadData: any = {};
       if (isCoinChanged) {
         payloadData.coin = coin;
+      }
+      if (isNameChanged) {
+        payloadData.name = name.trim();
+      }
+      if (isCategoryChanged) {
+        payloadData.category = category;
       }
 
       if (isImageChanged) {
@@ -334,6 +350,8 @@ const AddSvgaDialogue = () => {
         target: { files: images },
       } as React.ChangeEvent<HTMLInputElement>);
       const formData = {
+        name: name.trim(),
+        category,
         coin,
         svgaImage: isSvga ? url?.[1] : url?.[0],
         image: url?.[0],
@@ -366,6 +384,32 @@ const AddSvgaDialogue = () => {
           <div className="model-body">
             <form>
               <div className="row sound-add-box gift-dialogue-row">
+                <div className="col-12 mt-2">
+                  <Input
+                    label={"Gift Name"}
+                    name={"name"}
+                    placeholder={"Enter Gift Name..."}
+                    value={name}
+                    type={"text"}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+                <div className="col-12 mt-2">
+                  <label className="form-label" style={{ fontSize: "13px", fontWeight: 500, marginBottom: "6px" }}>
+                    Section
+                  </label>
+                  <select
+                    className="form-select"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                  >
+                    <option value="Popular">Popular</option>
+                    <option value="Luxury">Luxury</option>
+                    <option value="3D">3D</option>
+                    <option value="Privilege">Privilege</option>
+                    <option value="Backpack">Backpack</option>
+                  </select>
+                </div>
                 <div className="col-12 mt-2">
                   <Input
                     label={"Coin"}

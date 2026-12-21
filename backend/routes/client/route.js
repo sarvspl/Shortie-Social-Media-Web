@@ -33,6 +33,7 @@ const storyView = require("./storyView.route");
 const file = require("./file.route");
 const translation = require("./translation.route");
 const agora = require("./agora.route");
+const dailyTask = require("./dailyTask.route");
 
 
 //exports client's route.js
@@ -66,6 +67,7 @@ route.use("/storyView", storyView);
 route.use("/file", file);
 route.use("/translation",  translation);
 route.use("/agora", agora);
+route.use("/dailyTask", dailyTask);
 
 
 module.exports = route;

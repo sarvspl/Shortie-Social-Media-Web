@@ -33,6 +33,8 @@ const userSchema = new mongoose.Schema(
 
     isLive: { type: Boolean, default: false },
     liveHistoryId: { type: mongoose.Schema.Types.ObjectId, ref: "LiveHistory", default: null },
+    dailyLiveSeconds: { type: Number, default: 0 },
+    dailyLiveDate: { type: String, default: "" },
 
     isBlock: { type: Boolean, default: false },
     isOnline: { type: Boolean, default: false },

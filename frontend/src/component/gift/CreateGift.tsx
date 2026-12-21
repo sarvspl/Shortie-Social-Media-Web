@@ -51,6 +51,7 @@ const CreateGift = () => {
   const [mongoId, setMongoId] = useState<string>("");
   const [image, setImage] = useState<any>(null);
   const [name, setName] = useState<string>("");
+  const [category, setCategory] = useState<string>("Popular");
   const [coin, setCoin] = useState<string>("");
   const [categoryDataSelect, setCategoryDataSelect] =
     useState<giftCategoryData>();
@@ -73,19 +74,25 @@ const CreateGift = () => {
 
   useEffect(() => {
     if (dialogueData && dialogueData.giftData) {
-      const { _id, name, coin, image } = dialogueData.giftData;
+      const { _id, name, category, coin, image } = dialogueData.giftData;
+      const cleanCat = category && String(category).toLowerCase() !== "lucky" ? category : "";
+      const defaultCat = cleanCat || (Number(coin || 0) >= 500 ? "Luxury" : "Popular");
       setMongoId(_id);
       setName(name || "");
+      setCategory(defaultCat);
       setCoin(coin || "");
       setImagePath(image || null);
 
       setOriginalData({
+        name: name || "",
+        category: defaultCat,
         coin: coin || "",
         image: image || null,
       });
     } else {
       setMongoId("");
       setName("");
+      setCategory("Popular");
       setCoin("");
       setImagePath(null);
       setOriginalData(null);
@@ -157,9 +164,11 @@ const CreateGift = () => {
     } else {
       if (mongoId) {
         const isCoinChanged = String(coin).trim() !== String(originalData?.coin || "").trim();
+        const isNameChanged = String(name).trim() !== String(originalData?.name || "").trim();
+        const isCategoryChanged = String(category).trim() !== String(originalData?.category || "").trim();
         const isImageChanged = image !== null;
 
-        if (!isCoinChanged && !isImageChanged) {
+        if (!isCoinChanged && !isNameChanged && !isCategoryChanged && !isImageChanged) {
           setToast("info", "No changes made");
           return dispatch(closeDialog());
         }
@@ -168,6 +177,12 @@ const CreateGift = () => {
 
         if (isCoinChanged) {
           payloadData.coin = coin;
+        }
+        if (isNameChanged) {
+          payloadData.name = name.trim();
+        }
+        if (isCategoryChanged) {
+          payloadData.category = category;
         }
 
         if (isImageChanged) {
@@ -193,6 +208,8 @@ const CreateGift = () => {
         const url = await handleFileUpload(image);
         const file = Array.isArray(image) ? image[0] : image;
         const payloadData: any = {
+          name: name.trim(),
+          category,
           coin,
           image: url,
           type: file?.type === "image/gif" ? 2 : 1,
@@ -225,6 +242,32 @@ const CreateGift = () => {
           <div className="model-body">
             <form>
               <div className="row sound-add-box" style={{ overflowX: "hidden" }}>
+                <div className="col-12 mt-2">
+                  <Input
+                    label={"Gift Name"}
+                    name={"name"}
+                    placeholder={"Enter Gift Name..."}
+                    value={name}
+                    type={"text"}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+                <div className="col-12 mt-2">
+                  <label className="form-label" style={{ fontSize: "13px", fontWeight: 500, marginBottom: "6px" }}>
+                    Section
+                  </label>
+                  <select
+                    className="form-select"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                  >
+                    <option value="Popular">Popular</option>
+                    <option value="Luxury">Luxury</option>
+                    <option value="3D">3D</option>
+                    <option value="Privilege">Privilege</option>
+                    <option value="Backpack">Backpack</option>
+                  </select>
+                </div>
                 <div className="col-12 mt-2">
                   <Input
                     label={"Coin"}

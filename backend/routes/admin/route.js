@@ -35,6 +35,7 @@ const role = require("./role.route");
 const subAdmin = require("./subAdmin.route");
 const login = require("./login.route");
 const file = require("./file.route");
+const dailyTask = require("./dailyTask.route");
 
 //exports admin's route.js
 route.use("/admin", admin);
@@ -66,5 +67,6 @@ route.use("/role", role);
 route.use("/subAdmin", subAdmin);
 route.use("/login", login);
 route.use("/file", file);
+route.use("/dailyTask", AdminMiddleware, dailyTask);
 
 module.exports = route;

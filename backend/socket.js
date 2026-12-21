@@ -2405,6 +2405,46 @@ io.on("connection", async (socket) => {
       }
     });
 
+    socket.on("getDailyLiveTime", async (data) => {
+      try {
+        const parseData = typeof data === "string" ? JSON.parse(data) : data;
+        const targetUserId = (parseData?.userId || "").toString().trim();
+        const today = (parseData?.dateKey || moment().tz("Asia/Kolkata").format("YYYY-MM-DD")).toString().trim();
+        if (!targetUserId) return;
+        const u = await User.findById(targetUserId).select("dailyLiveSeconds dailyLiveDate").lean();
+        const storedSeconds = (u && u.dailyLiveDate === today) ? Number(u.dailyLiveSeconds || 0) : 0;
+        socket.emit("dailyLiveTime", {
+          userId: targetUserId,
+          dateKey: today,
+          dailyLiveSeconds: storedSeconds,
+        });
+      } catch (err) {
+        console.error("getDailyLiveTime error:", err);
+      }
+    });
+
+    socket.on("updateDailyLiveTime", async (data) => {
+      try {
+        const parseData = typeof data === "string" ? JSON.parse(data) : data;
+        const targetUserId = (parseData?.userId || "").toString().trim();
+        const today = (parseData?.dateKey || moment().tz("Asia/Kolkata").format("YYYY-MM-DD")).toString().trim();
+        const nextSeconds = Math.max(0, Number(parseData?.dailyLiveSeconds || 0));
+        if (!targetUserId) return;
+        const existing = await User.findById(targetUserId).select("dailyLiveSeconds dailyLiveDate").lean();
+        const finalSeconds = (existing && existing.dailyLiveDate === today)
+          ? Math.max(Number(existing.dailyLiveSeconds || 0), nextSeconds)
+          : nextSeconds;
+        await User.findByIdAndUpdate(targetUserId, {
+          $set: {
+            dailyLiveDate: today,
+            dailyLiveSeconds: finalSeconds,
+          },
+        });
+      } catch (err) {
+        console.error("updateDailyLiveTime error:", err);
+      }
+    });
+
     socket.on("endLive", async (data) => {
     console.log("data in endLive: ", data);
 
@@ -2444,8 +2484,16 @@ io.on("connection", async (socket) => {
 
       const cleanupPromises = [];
       if (resolvedUserId) {
+        const userUpdate = { isLive: false, liveHistoryId: null };
+        if (parsedData?.dailyLiveSeconds !== undefined && parsedData?.dailyLiveSeconds !== null) {
+          const today = (parsedData?.dateKey || moment().tz("Asia/Kolkata").format("YYYY-MM-DD")).toString().trim();
+          const nextSeconds = Math.max(0, Number(parsedData.dailyLiveSeconds || 0));
+          const existingSeconds = (user && user.dailyLiveDate === today) ? Number(user.dailyLiveSeconds || 0) : 0;
+          userUpdate.dailyLiveDate = today;
+          userUpdate.dailyLiveSeconds = Math.max(existingSeconds, nextSeconds);
+        }
         cleanupPromises.push(
-          User.findOneAndUpdate({ _id: resolvedUserId }, { $set: { isLive: false, liveHistoryId: null } }, { new: true }),
+          User.findOneAndUpdate({ _id: resolvedUserId }, { $set: userUpdate }, { new: true }),
           LiveUser.deleteMany({ userId: resolvedUserId }),
         );
       }

@@ -99,7 +99,7 @@ const Banner = () => {
         <div className="userProfile">
           <img
             src={row?.image}
-            style={{ height: "75px", width: "150px", borderRadius: "8px", cursor: "pointer", objectFit: "cover" }}
+            style={{ height: "60px", width: "180px", borderRadius: "8px", cursor: "pointer", objectFit: "cover", background: "transparent" }}
             alt={`Banner`}
             onClick={() => handleOpenDialog("bannerImage", row?.image)}
             onError={(e) => {
@@ -176,15 +176,23 @@ const Banner = () => {
                   marginBottom: "4px",
                 }}
               >
-                Recharge Banner
+                Home / Recharge Banner ({data?.length || 0} / 8)
               </h5>
+              <small style={{ color: "#6c757d" }}>
+                Recommended size: 1080 × 360 px (3:1 ratio, supports transparent PNG). Max 8 images.
+              </small>
             </div>
             <div className="new-fake-btn">
               {canCreate && (
                 <Button
                   btnIcon={<AddIcon />}
-                  btnName={"New"}
-                  onClick={() => handleOpenDialog("banner")}
+                  btnName={data?.length >= 8 ? "Max 8 Reached" : "New"}
+                  onClick={() => {
+                    if (data?.length >= 8) {
+                      return;
+                    }
+                    handleOpenDialog("banner");
+                  }}
                 />
               )}
             </div>

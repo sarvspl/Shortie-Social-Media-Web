@@ -27,8 +27,23 @@ export default function GiftShow() {
     const canList = can("Gift", "List");
 
     const [data, setData] = useState<any>([]);
+    const [activeSection, setActiveSection] = useState<string>("All");
     const [anchorEl, setAnchorEl] = React.useState<null | HTMLElement>(null);
     const open = Boolean(anchorEl);
+    const sections = ["All", "Popular", "Luxury", "3D", "Privilege", "Backpack"];
+
+    const resolveSection = (item: any) => {
+        const cat = String(item?.category || "").trim();
+        if (cat && cat.toLowerCase() !== "lucky") return cat;
+        if (Number(item?.type) === 3) return "3D";
+        const coin = Number(item?.coin || 0);
+        if (coin >= 500) return "Luxury";
+        return "Popular";
+    };
+
+    const filteredData = activeSection === "All"
+        ? data
+        : (data || []).filter((item: any) => resolveSection(item).toLowerCase() === activeSection.toLowerCase());
 
 
     const handleClick = (event: React.MouseEvent<HTMLElement>) => {
@@ -129,11 +144,40 @@ export default function GiftShow() {
                     )}
                 </div>
             </div>
+            <div className="d-flex flex-wrap gap-2 mb-3">
+                {sections.map((section) => {
+                    const count = section === "All"
+                        ? (data?.length || 0)
+                        : (data || []).filter((item: any) => resolveSection(item).toLowerCase() === section.toLowerCase()).length;
+                    const isActive = activeSection === section;
+                    return (
+                        <button
+                            key={section}
+                            type="button"
+                            onClick={() => setActiveSection(section)}
+                            style={{
+                                padding: "6px 16px",
+                                borderRadius: "20px",
+                                border: isActive ? "1px solid #8f6df2" : "1px solid #d9d9e3",
+                                background: isActive ? "linear-gradient(90deg, #8f6df2, #ec4899)" : "#fff",
+                                color: isActive ? "#fff" : "#444",
+                                fontWeight: isActive ? 700 : 500,
+                                fontSize: "13px",
+                                cursor: "pointer",
+                            }}
+                        >
+                            {section} ({count})
+                        </button>
+                    );
+                })}
+            </div>
             <div className="giftCategoryBox">
                 <div className="row">
                     {canList && (
-                        data?.length > 0 ? (
-                            data?.map((item: any, index: number) => {
+                        filteredData?.length > 0 ? (
+                            filteredData?.map((item: any, index: number) => {
+                                const sectionLabel = resolveSection(item);
+                                const giftName = item?.name ? String(item.name) : `${item?.coin || 0} Coin Gift`;
                                 return (
                                     <div key={item?._id} className="col-12 col-sm-12 col-md-6 col-lg-4 col-xl-3 col-xxl-3">
                                         <div className="giftCategory">
@@ -160,7 +204,26 @@ export default function GiftShow() {
                                                     />
                                                 )}
 
-                                                <h5 style={{ margin: "20px 0px" }}>
+                                                <div style={{ marginTop: "12px", textAlign: "center" }}>
+                                                    <div style={{ fontWeight: 700, fontSize: "14px", color: "#2d2a3d" }}>
+                                                        {giftName}
+                                                    </div>
+                                                    <span
+                                                        style={{
+                                                            display: "inline-block",
+                                                            marginTop: "4px",
+                                                            padding: "2px 10px",
+                                                            borderRadius: "12px",
+                                                            fontSize: "11px",
+                                                            fontWeight: 600,
+                                                            backgroundColor: "#f0ecff",
+                                                            color: "#6b4ce6",
+                                                        }}
+                                                    >
+                                                        {sectionLabel}
+                                                    </span>
+                                                </div>
+                                                <h5 style={{ margin: "10px 0px 14px" }}>
                                                     {item?.coin + " " + "Coin"}
                                                 </h5>
                                                 <div className="action-button">

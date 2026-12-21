@@ -119,8 +119,18 @@ const BannerDialogue = () => {
 
   const handleImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      setImage([e.target.files[0]]);
-      setImagePath(URL.createObjectURL(e.target.files[0]));
+      const selectedFile = e.target.files[0];
+      const previewUrl = URL.createObjectURL(selectedFile);
+      const probe = new Image();
+      probe.onload = () => {
+        const ratio = probe.width / (probe.height || 1);
+        if (Math.abs(ratio - 3) > 0.75) {
+          setToast("info", `Image is ${probe.width}x${probe.height}px. Recommended is 1080x360px (3:1 ratio) for best display.`);
+        }
+      };
+      probe.src = previewUrl;
+      setImage([selectedFile]);
+      setImagePath(previewUrl);
     }
   };
 
@@ -197,11 +207,11 @@ const BannerDialogue = () => {
                   onChange={handleImage}
                 />
                 <p className="gift-banner-note">
-                  (Note: Accept only .png and .jpg)
+                  (Accepts transparent .png and .jpg — Recommended size: 1080 × 360 px, 3:1 ratio, Max 8 banners)
                 </p>
 
                 {imagePath && (
-                  <Box className="banner-preview-box">
+                  <Box className="banner-preview-box" style={{ aspectRatio: "3 / 1", width: "100%", height: "auto", background: "repeating-conic-gradient(#eee 0% 25%, transparent 0% 50%) 50% / 16px 16px", borderRadius: "10px", overflow: "hidden" }}>
                     {/* Skeleton */}
                     {imgLoading && (
                       <Skeleton
